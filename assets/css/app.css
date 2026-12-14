@@ -3251,3 +3251,20 @@ ol.schritte { list-style: none; padding: 0; margin-left: 0; }
   .extra-zeile { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .extra-zeile > input:first-child { grid-column: 1 / -1; }
 }
+
+/* Gruppen am Platz */
+.kursplatz { border-top: 1px solid var(--rand); padding: var(--r4) var(--r5); scroll-margin-top: 6rem; }
+.kurszeile { display: flex; flex-wrap: wrap; align-items: center; gap: var(--r2); justify-content: space-between; }
+.kurszeile > *, .kursliste { min-width: 0; overflow-wrap: anywhere; }
+.kursliste .btn, .kursliste summary, .kursliste select { min-height: 44px; }
+.kursliste summary { padding-block: 12px; cursor: pointer; color: var(--text-2); }
+.kursliste .person__name { white-space: normal; }
+.kursliste .btn { white-space: normal; max-width: 100%; }
+.kursliste input, .kursliste textarea { max-width: 100%; }
+.kursliste :focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+.kurslinks { display: flex; flex-wrap: wrap; gap: var(--r2); }
+.kurslinks:empty { display: none; }
+.kursliste .kurslinks .btn { flex: 1 1 auto; }
+.kursliste .kursplatz select, .kursliste .feld select { max-width: 100%; }
+.kursliste .kursplatz [role=status] a { display: inline-flex; min-height: 44px; align-items: center; text-decoration: underline; }
+.kursliste p { margin-block: 0.45em; }

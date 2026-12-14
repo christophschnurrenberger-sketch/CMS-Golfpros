@@ -95,6 +95,7 @@ $kunden = Tenant::all('customers', $bedingung, $p, $sort, $proSeite, ($seite - 1
 $ids = array_map(static fn($k) => (int) $k['id'], $kunden);
 $guthaben = [];
 $umsatz   = [];
+$finanzrecht = Events::finanzen();
 $naechster = [];
 if ($ids !== []) {
     $liste = implode(',', $ids);
@@ -103,7 +104,7 @@ if ($ids !== []) {
                       AND customer_id IN ({$liste}) GROUP BY customer_id", ['w' => Tenant::id()]) as $z) {
         $guthaben[(int) $z['customer_id']] = (int) $z['rest'];
     }
-    foreach (DB::all("SELECT customer_id, SUM(summe_cent) AS summe FROM orders
+    if ($finanzrecht) foreach (DB::all("SELECT customer_id, SUM(summe_cent) AS summe FROM orders
                       WHERE workspace_id = :w AND status = 'bezahlt'
                       AND customer_id IN ({$liste}) GROUP BY customer_id", ['w' => Tenant::id()]) as $z) {
         $umsatz[(int) $z['customer_id']] = (int) $z['summe'];
@@ -231,7 +232,7 @@ require __DIR__ . '/partials/kopf.php';
             <th class="nicht-mobil">Heimclub</th>
             <th class="nicht-mobil">Nächster Termin</th>
             <th class="nicht-mobil">Guthaben</th>
-            <th class="zahl nicht-mobil">Umsatz</th>
+            <?php if ($finanzrecht): ?><th class="zahl nicht-mobil">Umsatz</th><?php endif; ?>
             <th>Gesundheit</th>
           </tr>
         </thead>
@@ -269,9 +270,9 @@ require __DIR__ . '/partials/kopf.php';
                 <span class="gedimmt-2">—</span>
               <?php endif; ?>
             </td>
-            <td class="zahl nicht-mobil tabnum">
+            <?php if ($finanzrecht): ?><td class="zahl nicht-mobil tabnum">
               <?= Util::h(Util::geldKurz($umsatz[$id] ?? 0)) ?>
-            </td>
+            </td><?php endif; ?>
             <td>
               <span class="tipp" data-tipp="<?= Util::attr($stufeName) ?>"><?= punktestand($score) ?></span>
             </td>

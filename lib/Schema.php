@@ -62,7 +62,7 @@ final class Schema
      *      Frühbucher, Nichtgolfer, Zusatzleistungen; Buchungen für mehrere
      *      Reisende mit Anzahlung und Restzahlung
      */
-    public const VERSION = 10;
+    public const VERSION = 18; // Erinnerungen mit Terminbezug und Übergabestatus
 
     public static function migrate(): void
     {
@@ -97,6 +97,29 @@ final class Schema
      */
     private static function nachtragen(): void
     {
+        // Additiv für Neuinstallation und Upgrade. NULL bedeutet unbekannt, nie kostenlos.
+        foreach ([
+            'events' => [
+                'kursrolle' => '%STR(24)% NOT NULL DEFAULT "neutral"',
+                'folge_regel' => '%STR(24)% NOT NULL DEFAULT "pilot-30-v1"',
+                'folgeziele' => '%TEXT%', 'buchungsweg' => '%STR(16)% NOT NULL DEFAULT "intern"',
+                'storno' => '%STR(500)% NOT NULL DEFAULT ""', 'extern_url' => '%STR(300)% NOT NULL DEFAULT ""',
+            ],
+            'event_registrations' => [
+                'preis_cent' => '%INT%', 'waehrung' => '%STR(8)%', 'quelle_id' => '%INT% NOT NULL DEFAULT 0',
+                'fehlt' => '%INT% NOT NULL DEFAULT 0', 'erfasst_von' => '%INT% NOT NULL DEFAULT 0',
+                'bestaetigt_am' => '%DT%',
+            ],
+            'reminders' => ['termin_start' => '%DT%', 'uebergabe_utc' => '%DT%'],
+            'video_analyses' => ['privat' => '%TEXT%'],
+            'consents' => ['anmeldung_id' => '%INT% NOT NULL DEFAULT 0', 'adress_hash' => '%STR(64)%'],
+            'order_items' => ['produktart' => '%STR(32)%', 'produktbezug' => '%INT%', 'event_id' => '%INT%', 'platzstatus' => '%STR(24)% NOT NULL DEFAULT ""'],
+        ] as $tabelle => $felder) {
+            foreach ($felder as $feld => $definition) {
+                self::spalteSicherstellen($tabelle, $feld, $definition);
+            }
+        }
+
         /* Seit der Terminabrechnung: Auf welcher Rechnung steht dieser
            Termin? 0 heißt „noch auf keiner". */
         self::spalteSicherstellen('bookings', 'invoice_id', '%INT% NOT NULL DEFAULT 0');
@@ -1108,6 +1131,19 @@ final class Schema
                 erstellt %DT%
             )%ENGINE%',
 
+            'CREATE TABLE IF NOT EXISTS package_movements (
+                id %PK%,
+                workspace_id %INT% NOT NULL,
+                customer_id %INT% NOT NULL,
+                customer_package_id %INT% NOT NULL,
+                booking_id %INT% NOT NULL,
+                user_id %INT% NOT NULL DEFAULT 0,
+                aktion %STR(16)% NOT NULL,
+                rest %INT% NOT NULL,
+                zeit_utc %DT% NOT NULL,
+                UNIQUE (workspace_id, booking_id, aktion)
+            )%ENGINE%',
+
             /* ============================================ Warenwelt ===== */
 
             'CREATE TABLE IF NOT EXISTS products (
@@ -1144,6 +1180,84 @@ final class Schema
                 genutzt %INT% NOT NULL DEFAULT 0,
                 aktiv %INT% NOT NULL DEFAULT 1,
                 erstellt %DT%
+            )%ENGINE%',
+
+            'CREATE TABLE IF NOT EXISTS weather_drafts (
+                id %PK%,
+                workspace_id %INT% NOT NULL,
+                customer_id %INT% NOT NULL,
+                user_id %INT% NOT NULL,
+                bezug %STR(24)% NOT NULL,
+                hash %STR(64)% NOT NULL,
+                text %TEXT%,
+                erstellt %DT%,
+                UNIQUE (workspace_id, hash, customer_id)
+            )%ENGINE%',
+
+            'CREATE TABLE IF NOT EXISTS event_sessions (
+                id %PK%,
+                workspace_id %INT% NOT NULL,
+                event_id %INT% NOT NULL,
+                nummer %INT% NOT NULL,
+                start %DT% NOT NULL,
+                ende %DT% NOT NULL,
+                UNIQUE (workspace_id, event_id, nummer)
+            )%ENGINE%',
+
+            'CREATE TABLE IF NOT EXISTS event_attendance (
+                id %PK%,
+                workspace_id %INT% NOT NULL,
+                session_id %INT% NOT NULL,
+                registration_id %INT% NOT NULL,
+                customer_id %INT% NOT NULL,
+                user_id %INT% NOT NULL,
+                stand %STR(16)% NOT NULL,
+                zeit_utc %DT% NOT NULL,
+                UNIQUE (workspace_id, session_id, registration_id)
+            )%ENGINE%',
+
+            'CREATE TABLE IF NOT EXISTS event_holds (
+                id %PK%,
+                workspace_id %INT% NOT NULL,
+                event_id %INT% NOT NULL,
+                order_id %INT% NOT NULL,
+                bis_utc %DT% NOT NULL,
+                UNIQUE (workspace_id, event_id, order_id)
+            )%ENGINE%',
+
+            'CREATE TABLE IF NOT EXISTS checkout_sessions (
+                id %PK%,
+                workspace_id %INT% NOT NULL,
+                order_id %INT% NOT NULL,
+                sitzung %STR(195)% NOT NULL UNIQUE,
+                zahlung %STR(120)% UNIQUE,
+                live %INT% NOT NULL,
+                UNIQUE (workspace_id, order_id)
+            )%ENGINE%',
+
+            'CREATE TABLE IF NOT EXISTS manual_receipts (
+                id %PK%,
+                workspace_id %INT% NOT NULL,
+                order_id %INT% NOT NULL,
+                user_id %INT% NOT NULL,
+                referenz %STR(80)% NOT NULL,
+                datum %STR(10)% NOT NULL,
+                waehrung %STR(8)% NOT NULL,
+                betrag_cent %INT% NOT NULL,
+                erstellt %DT%,
+                UNIQUE (workspace_id, referenz),
+                UNIQUE (workspace_id, order_id)
+            )%ENGINE%',
+
+            'CREATE TABLE IF NOT EXISTS checkout_events (
+                id %PK%,
+                workspace_id %INT% NOT NULL,
+                order_id %INT% NOT NULL,
+                ereignis %STR(160)% NOT NULL,
+                typ %STR(64)% NOT NULL,
+                ergebnis %STR(32)% NOT NULL,
+                zeit_utc %DT% NOT NULL,
+                UNIQUE (workspace_id, ereignis)
             )%ENGINE%',
 
             'CREATE TABLE IF NOT EXISTS orders (
@@ -1253,6 +1367,36 @@ final class Schema
             )%ENGINE%',
 
             /* ============================================== Training ==== */
+
+            'CREATE TABLE IF NOT EXISTS training_tasks (
+                id %PK%,
+                workspace_id %INT% NOT NULL,
+                customer_id %INT% NOT NULL,
+                user_id %INT% NOT NULL,
+                booking_id %INT% NOT NULL,
+                exercise_id %INT% NOT NULL,
+                ziel %STR(250)% NOT NULL,
+                titel %STR(200)% NOT NULL,
+                anleitung %TEXT%,
+                wiederholungen %STR(48)%,
+                dauer_min %INT% NOT NULL,
+                freigabe_utc %DT%,
+                erstellt %DT%,
+                UNIQUE (workspace_id,booking_id)
+            )%ENGINE%',
+
+            'CREATE TABLE IF NOT EXISTS training_attempts (
+                id %PK%,
+                workspace_id %INT% NOT NULL,
+                customer_id %INT% NOT NULL,
+                task_id %INT% NOT NULL,
+                kennung %STR(32)% NOT NULL,
+                treffer %INT% NOT NULL,
+                versuche %INT% NOT NULL,
+                distanz_cm %INT% NOT NULL,
+                zeit_utc %DT% NOT NULL,
+                UNIQUE (workspace_id,task_id,kennung)
+            )%ENGINE%',
 
             'CREATE TABLE IF NOT EXISTS exercises (
                 id %PK%,
@@ -1587,6 +1731,29 @@ final class Schema
 
             /* ================================================ Events ==== */
 
+            'CREATE TABLE IF NOT EXISTS event_entwuerfe (
+                id %PK%, workspace_id %INT% NOT NULL, customer_id %INT% NOT NULL,
+                anmeldung_id %INT% NOT NULL, consent_id %INT% NOT NULL, user_id %INT% NOT NULL,
+                inhalt %TEXT%, erstellt %DT%,
+                UNIQUE (workspace_id, consent_id)
+            )%ENGINE%',
+
+            'CREATE TABLE IF NOT EXISTS event_nachweise (
+                id %PK%, workspace_id %INT% NOT NULL, customer_id %INT% NOT NULL,
+                quelle_id %INT% NOT NULL, ziel_id %INT% NOT NULL, anmeldung_id %INT% NOT NULL DEFAULT 0,
+                art %STR(16)% NOT NULL, referenz %STR(100)% NOT NULL,
+                gebucht_am %DT% NOT NULL, bezahlt_am %DT%, betrag_cent %INT%, erstattet_cent %INT% NOT NULL DEFAULT 0,
+                soll_cent %INT%, waehrung %STR(8)% NOT NULL, status %STR(24)% NOT NULL,
+                regel %STR(24)% NOT NULL DEFAULT "pilot-30-v1", user_id %INT% NOT NULL, erstellt %DT%,
+                UNIQUE (workspace_id, referenz)
+            )%ENGINE%',
+
+            'CREATE TABLE IF NOT EXISTS event_korrekturen (
+                id %PK%, workspace_id %INT% NOT NULL, customer_id %INT% NOT NULL,
+                nachweis_id %INT% NOT NULL, user_id %INT% NOT NULL,
+                vorher %TEXT%, nachher %TEXT%, grund %STR(240)% NOT NULL, erstellt %DT%
+            )%ENGINE%',
+
             'CREATE TABLE IF NOT EXISTS events (
                 id %PK%,
                 workspace_id %INT% NOT NULL,
@@ -1917,6 +2084,10 @@ final class Schema
             'categories' => ['workspace_id'],
             'media' => ['workspace_id'],
             'documents' => ['workspace_id', 'customer_id'],
+            'consents' => ['anmeldung_id'],
+            'event_nachweise' => ['customer_id', 'ziel_id', 'quelle_id'],
+            'event_entwuerfe' => ['anmeldung_id'],
+            'event_korrekturen' => ['nachweis_id'],
             'events' => ['workspace_id', 'start'],
             'event_registrations' => ['event_id', 'customer_id'],
             'trips' => ['workspace_id', 'slug', 'start'],

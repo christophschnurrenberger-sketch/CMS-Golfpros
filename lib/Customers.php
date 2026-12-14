@@ -258,7 +258,7 @@ final class Customers
             'rechnungen'=> Tenant::all('invoices', 'customer_id = :k', $w, 'datum DESC', 20),
             'zahlungen' => Tenant::all('payments', 'customer_id = :k', $w, 'id DESC', 20),
             'plaene'    => DB::all('SELECT p.*, a.fortschritt, a.status AS zuweisung_status
-                                    FROM plan_assignments a JOIN training_plans p ON p.id = a.plan_id
+                                    FROM plan_assignments a JOIN training_plans p ON p.id = a.plan_id AND p.workspace_id = a.workspace_id
                                     WHERE a.workspace_id = :ws AND a.customer_id = :k ORDER BY a.id DESC',
                                     ['ws' => Tenant::id(), 'k' => $kundeId]),
             'videos'    => Tenant::all('videos', 'customer_id = :k', $w, 'id DESC', 12),
@@ -271,7 +271,7 @@ final class Customers
             'nachrichten'=> Tenant::all('communications', 'customer_id = :k', $w, 'id DESC', 30),
             'leistung'  => Tenant::all('performance_entries', 'customer_id = :k', $w, 'datum DESC', 60),
             'dokumente' => Tenant::all('documents', 'customer_id = :k', $w, 'id DESC', 20),
-            'events'    => DB::all('SELECT r.*, e.titel, e.start FROM event_registrations r JOIN events e ON e.id = r.event_id
+            'events'    => DB::all('SELECT r.*, e.titel, e.start FROM event_registrations r JOIN events e ON e.id = r.event_id AND e.workspace_id = r.workspace_id
                                     WHERE r.workspace_id = :ws AND r.customer_id = :k ORDER BY e.start DESC LIMIT 10',
                                     ['ws' => Tenant::id(), 'k' => $kundeId]),
         ];
@@ -370,9 +370,10 @@ final class Customers
             return;
         }
         DB::transaktion(function () use ($kundeId, $kunde) {
-            foreach (['bookings', 'customer_packages', 'customer_notes', 'communications',
-                      'performance_entries', 'videos', 'video_analyses', 'plan_assignments',
-                      'course_enrollments', 'event_registrations', 'documents', 'consents',
+            foreach (['bookings', 'customer_packages', 'package_movements', 'customer_notes', 'communications',
+                      'training_attempts', 'training_tasks', 'performance_entries', 'videos', 'video_analyses', 'plan_assignments',
+                      'course_enrollments', 'event_registrations', 'event_attendance', 'weather_drafts', 'documents', 'consents',
+                      'event_entwuerfe', 'event_korrekturen', 'event_nachweise',
                       'customer_badges', 'customer_gamification', 'challenge_participants',
                       'waitlist', 'booking_participants'] as $tabelle) {
                 Tenant::deleteWhere($tabelle, 'customer_id = :k', ['k' => $kundeId]);
@@ -394,6 +395,20 @@ final class Customers
             return [];
         }
         unset($kunde['portal_passwort'], $kunde['portal_token'], $kunde['abmelde_token']);
-        return ['stammdaten' => $kunde] + self::akte($kundeId);
+        $p = ['k' => $kundeId];
+        return [
+            'stammdaten' => $kunde,
+            'trainingsaufgaben' => Tenant::all('training_tasks', 'customer_id = :k', $p),
+            'trainingsergebnisse' => Tenant::all('training_attempts', 'customer_id = :k', $p),
+            'paketbewegungen' => Tenant::all('package_movements', 'customer_id = :k', $p),
+            'wetterentwuerfe' => Tenant::all('weather_drafts', 'customer_id=:k', $p),
+            'kurstage' => Tenant::all('event_attendance', 'customer_id=:k', $p),
+            'kursteilnahmen' => Tenant::all('event_registrations', 'customer_id = :k', $p),
+            'kurswuensche' => Tenant::all('consents', "customer_id = :k AND typ = 'platzreife_email'", $p,
+                'id', 0, 0, 'typ, anmeldung_id, erteilt, text, quelle, erstellt'),
+            'kursentwuerfe' => Tenant::all('event_entwuerfe', 'customer_id = :k', $p),
+            'kursnachweise' => Tenant::all('event_nachweise', 'customer_id = :k', $p),
+            'kurskorrekturen' => Tenant::all('event_korrekturen', 'customer_id = :k', $p),
+        ] + self::akte($kundeId);
     }
 }

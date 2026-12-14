@@ -185,6 +185,8 @@ if ($istNeu) {
 /* -------------------------------------------------------------- Ansicht */
 
 $akte      = Customers::akte($id);
+$finanzrecht = Events::finanzen();
+if (!$finanzrecht) $akte['zahlungen'] = [];
 $zahlen    = Customers::kennzahlen($id);
 $scoreDaten = Customers::scoreBerechnen($id);
 $score     = $scoreDaten['score'];
@@ -297,10 +299,10 @@ require __DIR__ . '/partials/kopf.php';
         <div class="versal gedimmt-2 mb-3">Zahlen</div>
         <div class="stapel stapel--eng">
           <?php foreach ([
-            ['Umsatz gesamt', Util::geld($zahlen['umsatz'])],
+            ...($finanzrecht ? [['Umsatz gesamt', Util::geld($zahlen['umsatz'])]] : []),
             ['Termine', Util::zahl($zahlen['termine'])],
             ['Offene Einheiten', Util::zahl($zahlen['einheiten'])],
-            ['Offene Rechnungen', $zahlen['offen'] > 0 ? Util::geld($zahlen['offen']) : '—'],
+            ...($finanzrecht ? [['Offene Rechnungen', $zahlen['offen'] > 0 ? Util::geld($zahlen['offen']) : '—']] : []),
           ] as [$label, $wert]): ?>
             <div class="reihe" style="font-size:13px">
               <span class="gedimmt"><?= Util::h($label) ?></span>
@@ -544,7 +546,7 @@ require __DIR__ . '/partials/kopf.php';
                   </td>
                   <td class="nicht-mobil gedimmt"><?= Util::h(Auth::trainerName((int) $b['trainer_id'])) ?></td>
                   <td class="zahl nicht-mobil tabnum">
-                    <?= (int) $b['customer_package_id'] > 0 ? '—' : Util::h(Util::geldKurz((int) $b['preis_cent'])) ?></td>
+                    <?= !$finanzrecht || (int) $b['customer_package_id'] > 0 ? '—' : Util::h(Util::geldKurz((int) $b['preis_cent'])) ?></td>
                   <td><?= pille(Bookings::statusName((string) $b['status']), Bookings::statusFarbe((string) $b['status'])) ?></td>
                 </tr>
               <?php endforeach; ?>
@@ -992,7 +994,7 @@ require __DIR__ . '/partials/kopf.php';
           <?php foreach (Tenant::all('packages', 'aktiv = 1', [], 'position') as $pk): ?>
             <option value="<?= (int) $pk['id'] ?>">
               <?= Util::h((string) $pk['name']) ?> · <?= (int) $pk['einheiten'] ?> Einheiten ·
-              <?= Util::h(Util::geldKurz((int) $pk['preis_cent'])) ?></option>
+              <?= $finanzrecht ? Util::h(Util::geldKurz((int) $pk['preis_cent'])) : '' ?></option>
           <?php endforeach; ?>
         </select>
       </div>

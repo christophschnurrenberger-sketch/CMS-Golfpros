@@ -23,7 +23,7 @@ if (defined('GP_VERSION')) {
 if (!defined('GP_ROOT')) {
     define('GP_ROOT', dirname(__DIR__));
 }
-define('GP_VERSION', '1.0.0');
+define('GP_VERSION', '2.0.0-dev');
 
 mb_internal_encoding('UTF-8');
 

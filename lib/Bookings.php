@@ -33,280 +33,184 @@ final class Bookings
 
     /* ------------------------------------------------------ Verfügbarkeit */
 
-    /**
-     * Freie Startzeiten eines Tages.
-     *
-     * @return array<int,array{start:string,ende:string,trainer_id:int}>
-     */
-    public static function freieZeiten(int $serviceId, string $datum, int $trainerId = 0, int $raster = 15): array
+    /** Die erste tatsächlich verfügbare Person pro Startzeit. */
+    public static function freieZeiten(int $serviceId, string $datum, int $trainerId = 0, int $raster = 15,
+                                       int $ort = 0, bool $online = true): array
     {
         $service = Tenant::find('services', $serviceId);
-        if (!$service || (int) $service['aktiv'] !== 1) {
+        if (!$service || !$service['aktiv'] || ($online && !$service['online_buchbar'])
+            || $service['dauer_min'] < 1 || $raster < 1 || !preg_match('/^\d{4}-\d{2}-\d{2}$/D', $datum)) return [];
+        $slots = [];
+        try {
+            $ort = $ort ?: (int) $service['location_id'];
+            foreach (Terminplan::team($service, $trainerId, $ort) as $id => $u) {
+                $plan = new Terminplan($service, $u, $datum, $ort, $online);
+                foreach ($plan->starts((int) $service['dauer_min'], $raster) as $start => $slot) {
+                    $slots[$start] ??= $slot + ['trainer_id' => $id];
+                }
+            }
+        } catch (DomainException) {
             return [];
         }
-        $dauer  = (int) $service['dauer_min'];
-        $puffer = (int) $service['puffer_min'];
-        $vorlauf = (int) $service['vorlauf_stunden'];
-        $wochentag = (int) date('w', strtotime($datum));
-
-        $trainerListe = $trainerId > 0
-            ? [$trainerId]
-            : array_map('intval', Util::ausJson((string) $service['trainer_ids'], []));
-        if ($trainerListe === []) {
-            $trainerListe = array_map(static fn($u) => (int) $u['id'], Tenant::all('users', 'aktiv = 1'));
-        }
-
-        $fruehestens = strtotime('+' . $vorlauf . ' hours');
-        $frei = [];
-
-        foreach ($trainerListe as $tid) {
-            $fenster = Tenant::all('availability',
-                'user_id = :u AND wochentag = :wt AND aktiv = 1',
-                ['u' => $tid, 'wt' => $wochentag], 'von_min');
-            if ($fenster === []) {
-                continue;
-            }
-            if (self::hatFrei($tid, $datum)) {
-                continue;
-            }
-            $belegt = self::belegteZeiten($tid, $datum);
-
-            foreach ($fenster as $f) {
-                $von = (int) $f['von_min'];
-                $bis = (int) $f['bis_min'];
-                for ($m = $von; $m + $dauer <= $bis; $m += $raster) {
-                    $startZeit = strtotime($datum . ' ' . Util::minutenZuZeit($m));
-                    if ($startZeit < $fruehestens) {
-                        continue;
-                    }
-                    $endeMin = $m + $dauer + $puffer;
-                    $kollision = false;
-                    foreach ($belegt as [$bVon, $bBis]) {
-                        if ($m < $bBis && $endeMin > $bVon) {
-                            $kollision = true;
-                            break;
-                        }
-                    }
-                    if ($kollision) {
-                        continue;
-                    }
-                    $frei[] = [
-                        'start'      => date('Y-m-d H:i:s', $startZeit),
-                        'ende'       => date('Y-m-d H:i:s', $startZeit + $dauer * 60),
-                        'trainer_id' => $tid,
-                    ];
-                }
-            }
-        }
-
-        usort($frei, static fn($a, $b) => strcmp($a['start'], $b['start']));
-
-        // Doppelte Startzeiten verschiedener Trainer auf eine reduzieren.
-        $gesehen = [];
-        $ergebnis = [];
-        foreach ($frei as $z) {
-            if (isset($gesehen[$z['start']])) {
-                continue;
-            }
-            $gesehen[$z['start']] = true;
-            $ergebnis[] = $z;
-        }
-        return $ergebnis;
+        ksort($slots);
+        return array_values($slots);
     }
 
-    /** @return array<int,array{0:int,1:int}> belegte Minutenfenster des Tages */
-    private static function belegteZeiten(int $trainerId, string $datum): array
+    /** Nur unter Trainersperre verwenden. */
+    private static function pruefen(array $daten, int $ausser = 0): array
     {
-        $zeilen = Tenant::all('bookings',
-            "trainer_id = :u AND start >= :a AND start < :b AND status != 'abgesagt'",
-            ['u' => $trainerId, 'a' => $datum . ' 00:00:00', 'b' => $datum . ' 23:59:59'],
-            'start');
-        $belegt = [];
-        foreach ($zeilen as $b) {
-            $von = (int) date('G', strtotime((string) $b['start'])) * 60 + (int) date('i', strtotime((string) $b['start']));
-            $bis = (int) date('G', strtotime((string) $b['ende'])) * 60 + (int) date('i', strtotime((string) $b['ende']));
-            $service = $b['service_id'] ? Tenant::find('services', (int) $b['service_id']) : null;
-            $bis += (int) ($service['puffer_min'] ?? 0);
-            $belegt[] = [$von, $bis];
+        $online = ($daten['quelle'] ?? 'backend') !== 'backend';
+        $sid = (int) ($daten['service_id'] ?? 0);
+        $service = $sid ? Tenant::find('services', $sid) : [];
+        if (($sid && empty($service['aktiv'])) || ($online && empty($service['online_buchbar']))) {
+            throw new DomainException('Diese Leistung ist nicht mehr buchbar.');
         }
-        foreach (self::sperrzeiten($trainerId, $datum) as [$von, $bis]) {
-            $belegt[] = [$von, $bis];
+        $start = (string) ($daten['start'] ?? '');
+        $ab = Events::ortszeit($start);
+        $dauer = $online ? (int) $service['dauer_min'] : (int) ($daten['dauer_min'] ?? $service['dauer_min'] ?? 60);
+        $ende = !$online && isset($daten['ende']) ? $daten['ende'] : Terminplan::plus($ab, $dauer);
+        $ort = (int) ($daten['location_id'] ?? 0) ?: (int) ($service['location_id'] ?? 0);
+        $team = Terminplan::team($service, (int) ($daten['trainer_id'] ?? 0), $ort);
+        if (!$team) throw new DomainException('Bitte einen passenden Trainer und Standort für diese Leistung wählen.');
+        foreach ($team as $tid => $pro) {
+            $plan = new Terminplan($service, $pro, substr($start, 0, 10), $ort, $online, $ausser);
+            $platz = $plan->platz($start, $ende);
+            if ($platz !== null) return [$service, $tid, $platz, $ende];
         }
-        return $belegt;
+        throw new DomainException('Diese Zeit ist nicht mehr frei. Bitte Arbeitszeit, Pausen und Nachlauf beachten.');
     }
 
-    private static function hatFrei(int $trainerId, string $datum): bool
-    {
-        return Tenant::count('time_off',
-            '(user_id = :u OR user_id = 0) AND ganztags = 1 AND von <= :d1 AND bis >= :d2',
-            ['u' => $trainerId, 'd1' => $datum . ' 23:59:59', 'd2' => $datum . ' 00:00:00']) > 0;
-    }
-
-    /** @return array<int,array{0:int,1:int}> */
-    private static function sperrzeiten(int $trainerId, string $datum): array
-    {
-        $liste = [];
-        foreach (Tenant::all('time_off',
-            '(user_id = :u OR user_id = 0) AND ganztags = 0 AND von <= :d1 AND bis >= :d2',
-            ['u' => $trainerId, 'd1' => $datum . ' 23:59:59', 'd2' => $datum . ' 00:00:00']) as $z) {
-            $von = max(strtotime($datum . ' 00:00:00'), strtotime((string) $z['von']));
-            $bis = min(strtotime($datum . ' 23:59:59'), strtotime((string) $z['bis']));
-            $liste[] = [
-                (int) date('G', $von) * 60 + (int) date('i', $von),
-                (int) date('G', $bis) * 60 + (int) date('i', $bis),
-            ];
-        }
-        return $liste;
-    }
-
-    /* ------------------------------------------------------------ Buchen */
-
-    /**
-     * Legt einen Termin an und verrechnet, was dazugehört.
-     *
-     * @return array{0:int,1:string} [booking_id, Fehlermeldung]
-     */
     public static function buchen(array $daten): array
     {
-        $serviceId  = (int) ($daten['service_id'] ?? 0);
-        $kundeId    = (int) ($daten['customer_id'] ?? 0);
-        $trainerId  = (int) ($daten['trainer_id'] ?? 0);
-        $start      = (string) ($daten['start'] ?? '');
-        $quelle     = (string) ($daten['quelle'] ?? 'backend');
-
-        if ($start === '') {
-            return [0, 'Es fehlt der Zeitpunkt. Bitte Tag und Uhrzeit wählen.'];
+        try {
+            return DB::mitSperrversuch(static function () use ($daten) {
+                Terminplan::sperren((int) ($daten['trainer_id'] ?? 0));
+                return self::anlegen($daten);
+            });
+        } catch (DomainException $e) {
+            return [0, $e->getMessage()];
         }
-        $service = $serviceId > 0 ? Tenant::find('services', $serviceId) : null;
-        $dauer   = (int) ($daten['dauer_min'] ?? ($service['dauer_min'] ?? 60));
-        $ende    = (string) ($daten['ende'] ?? date('Y-m-d H:i:s', strtotime($start) + $dauer * 60));
+    }
 
-        if ($trainerId > 0 && empty($daten['ohne_pruefung']) && self::kollidiert($trainerId, $start, $ende)) {
-            return [0, 'Zu dieser Zeit liegt bereits ein Termin. Bitte eine andere Zeit wählen.'];
+    private static function anlegen(array $daten): array
+    {
+        [$service, $trainerId, $ort, $ende] = self::pruefen($daten);
+        $serviceId = (int) ($service['id'] ?? 0);
+        $start = $daten['start'];
+        $quelle = (string) ($daten['quelle'] ?? 'backend');
+        $kundeId = (int) ($daten['customer_id'] ?? 0);
+        if ($quelle === 'website' && !$kundeId && isset($daten['gast'])) {
+            $kundeId = Oeffentlich::kundeFinden(...$daten['gast']);
         }
-
-        $preis = isset($daten['preis_cent']) ? (int) $daten['preis_cent'] : (int) ($service['preis_cent'] ?? 0);
+        if ($kundeId && !Tenant::find('customers', $kundeId)) throw new DomainException('Kunde nicht gefunden.');
+        $preis = (int) ($daten['preis_cent'] ?? $service['preis_cent'] ?? 0);
         $paketId = (int) ($daten['customer_package_id'] ?? 0);
+        $bezahlt = $paketId > 0 ? 1 : (int) ($daten['bezahlt'] ?? 0);
+        $id = Tenant::insert('bookings', [
+            'service_id'  => $serviceId,
+            'customer_id' => $kundeId,
+            'trainer_id'  => $trainerId,
+            'location_id' => $ort,
+            'event_id'    => (int) ($daten['event_id'] ?? 0),
+            'titel'       => (string) ($daten['titel'] ?? ($service['name'] ?? 'Termin')),
+            'start'       => $start,
+            'ende'        => $ende,
+            'status'      => (string) ($daten['status'] ?? 'bestaetigt'),
+            'teilnehmer'  => (int) ($daten['teilnehmer'] ?? 1),
+            'preis_cent'  => $preis,
+            'bezahlt'     => $bezahlt,
+            'customer_package_id' => $paketId,
+            'notiz'       => (string) ($daten['notiz'] ?? ''),
+            'interne_notiz' => (string) ($daten['interne_notiz'] ?? ''),
+            'quelle'      => $quelle,
+        ]);
 
-        return DB::transaktion(function () use ($daten, $service, $kundeId, $trainerId, $start, $ende, $preis, $paketId, $quelle, $serviceId) {
-            /* Wird aus einem Paket bezahlt, sinkt dort das Guthaben. */
-            $bezahlt = (int) ($daten['bezahlt'] ?? 0);
-            if ($paketId > 0) {
-                $paket = Tenant::find('customer_packages', $paketId);
-                if (!$paket || (int) $paket['einheiten_genutzt'] >= (int) $paket['einheiten_gesamt']) {
-                    throw new RuntimeException('Das Paket hat keine freie Einheit mehr.');
-                }
-                Tenant::update('customer_packages', $paketId, [
-                    'einheiten_genutzt' => (int) $paket['einheiten_genutzt'] + 1,
-                    'status' => ((int) $paket['einheiten_genutzt'] + 1 >= (int) $paket['einheiten_gesamt'])
-                        ? 'aufgebraucht' : 'aktiv',
-                ]);
-                $bezahlt = 1;
-            }
+        if ($paketId) {
+            Paketkonto::bewegen($id, $paketId, $kundeId, $serviceId, $start, false);
+        }
+        if ($kundeId > 0) {
+            Customers::aktivitaet($kundeId);
+            Gamification::punkte($kundeId, 20, 'Training gebucht');
+        }
+        /* Erinnerungen entstehen mit dem Termin, nicht erst beim ersten
+           Wartungslauf: Sonst stünde der Termin ohne Plan da, und am
+           Termin wäre nicht ablesbar, was den Kunden erreichen wird. */
+        Erinnerungen::planen($id);
+        Audit::schreiben('erstellt', 'booking', $id, (string) ($daten['titel'] ?? 'Termin') . ' am ' . Util::datumZeit($start));
+        DB::nachCommit(static fn() => Automations::ausloesen('booking_created', ['customer_id' => $kundeId, 'booking_id' => $id]));
 
-            $id = Tenant::insert('bookings', [
-                'service_id'  => $serviceId,
-                'customer_id' => $kundeId,
-                'trainer_id'  => $trainerId,
-                'location_id' => (int) ($daten['location_id'] ?? ($service['location_id'] ?? 0)),
-                'event_id'    => (int) ($daten['event_id'] ?? 0),
-                'titel'       => (string) ($daten['titel'] ?? ($service['name'] ?? 'Termin')),
-                'start'       => $start,
-                'ende'        => $ende,
-                'status'      => (string) ($daten['status'] ?? 'bestaetigt'),
-                'teilnehmer'  => (int) ($daten['teilnehmer'] ?? 1),
-                'preis_cent'  => $preis,
-                'bezahlt'     => $bezahlt,
-                'customer_package_id' => $paketId,
-                'notiz'       => (string) ($daten['notiz'] ?? ''),
-                'interne_notiz' => (string) ($daten['interne_notiz'] ?? ''),
-                'quelle'      => $quelle,
-            ]);
-
-            if ($kundeId > 0) {
-                Customers::aktivitaet($kundeId);
-                Gamification::punkte($kundeId, 20, 'Training gebucht');
-            }
-            /* Erinnerungen entstehen mit dem Termin, nicht erst beim ersten
-               Wartungslauf: Sonst stünde der Termin ohne Plan da, und am
-               Termin wäre nicht ablesbar, was den Kunden erreichen wird. */
-            Erinnerungen::planen($id);
-            Audit::schreiben('erstellt', 'booking', $id, (string) ($daten['titel'] ?? 'Termin') . ' am ' . Util::datumZeit($start));
-            Automations::ausloesen('booking_created', ['customer_id' => $kundeId, 'booking_id' => $id]);
-
-            if ($quelle !== 'backend') {
-                Notify::senden('booking', 'Neue Buchung online',
-                    Customers::nameVonId($kundeId) . ' · ' . Util::datumZeit($start),
-                    '/app/buchung.php?id=' . $id);
-            }
-            return [$id, ''];
-        });
+        if ($quelle !== 'backend') {
+            Notify::senden('booking', 'Neue Buchung online',
+                Customers::nameVonId($kundeId) . ' · ' . Util::datumZeit($start),
+                '/app/buchung.php?id=' . $id);
+        }
+        return [$id, ''];
     }
 
-    public static function kollidiert(int $trainerId, string $start, string $ende, int $ausser = 0): bool
+    public static function sperren(int $id): ?array
     {
-        $wo = 'trainer_id = :u AND status != "abgesagt" AND start < :ende AND ende > :start';
-        $p  = ['u' => $trainerId, 'start' => $start, 'ende' => $ende];
-        if ($ausser > 0) {
-            $wo .= ' AND id != :ausser';
-            $p['ausser'] = $ausser;
-        }
-        return Tenant::count('bookings', $wo, $p) > 0;
+        $wo = ' WHERE workspace_id=:w AND id=:i';
+        $p = ['w' => Tenant::id(), 'i' => $id];
+        if (DB::istSqlite()) DB::query('UPDATE bookings SET id=id' . $wo, $p);
+        return DB::one('SELECT * FROM bookings' . $wo . (DB::istSqlite() ? '' : ' FOR UPDATE'), $p);
     }
 
-    public static function absagen(int $id, string $grund = '', bool $einheitZurueck = true): void
+    public static function absagen(int $id, string $grund = '', bool $einheitZurueck = true, int $portalKunde = 0, bool $nachruecken = true): bool
     {
-        $b = Tenant::find('bookings', $id);
-        if (!$b || $b['status'] === 'abgesagt') {
-            return;
-        }
-        DB::transaktion(function () use ($b, $id, $grund, $einheitZurueck) {
+        return DB::mitSperrversuch(function () use ($id, $grund, $einheitZurueck, $portalKunde, $nachruecken) {
+            $b = self::sperren($id);
+            if (!$b || $b['status'] === 'abgesagt') return false;
+            if ($portalKunde && ($portalKunde !== (int) $b['customer_id']
+                || !in_array($b['status'], ['angefragt','bestaetigt'], true)
+                || Events::ortszeit($b['start'])->getTimestamp() - time() < (int) Tenant::einstellung('stornofrist_stunden', 24) * 3600)) {
+                return false;
+            }
             Tenant::update('bookings', $id, [
-                'status' => 'abgesagt',
-                'abgesagt_am' => Util::jetzt(),
-                'abgesagt_grund' => $grund,
+                'status' => 'abgesagt', 'abgesagt_am' => Util::jetzt(), 'abgesagt_grund' => $grund,
             ]);
             $paketId = (int) $b['customer_package_id'];
             if ($einheitZurueck && $paketId > 0) {
-                $paket = Tenant::find('customer_packages', $paketId);
-                if ($paket) {
-                    Tenant::update('customer_packages', $paketId, [
-                        'einheiten_genutzt' => max(0, (int) $paket['einheiten_genutzt'] - 1),
-                        'status' => 'aktiv',
-                    ]);
-                }
+                Paketkonto::bewegen($id, $paketId, (int) $b['customer_id'], (int) $b['service_id'], $b['start'], true);
             }
-            self::wartelisteNachruecken($id);
+            if ($nachruecken) self::wartelisteNachruecken($id);
             Erinnerungen::absagen($id);
+            Audit::schreiben('storniert', 'booking', $id, $grund);
+            return true;
         });
-        Audit::schreiben('storniert', 'booking', $id, $grund);
     }
 
     public static function umbuchen(int $id, string $neuerStart, int $trainerId = 0): array
     {
-        $b = Tenant::find('bookings', $id);
-        if (!$b) {
-            return [false, 'Der Termin wurde nicht gefunden.'];
+        try {
+            return DB::mitSperrversuch(function () use ($id, $neuerStart, $trainerId) {
+                $b = self::sperren($id);
+                if (!$b || !in_array($b['status'], ['angefragt','bestaetigt'], true)) {
+                    throw new DomainException('Dieser Termin kann nicht verschoben werden.');
+                }
+                $alt = (int) $b['trainer_id'];
+                $trainerId = $trainerId ?: $alt;
+                Terminplan::sperren($trainerId, $alt);
+                $dauer = Events::ortszeit($b['ende'])->getTimestamp() - Events::ortszeit($b['start'])->getTimestamp();
+                [, $trainerId, $ort, $ende] = self::pruefen([
+                    'service_id' => $b['service_id'], 'trainer_id' => $trainerId, 'location_id' => $b['location_id'],
+                    'start' => $neuerStart, 'dauer_min' => intdiv($dauer, 60),
+                ], $id);
+                if ($b['customer_package_id']) {
+                    $paket = Tenant::find('customer_packages', (int) $b['customer_package_id']);
+                    if (!$paket || ($paket['laeuft_ab'] && $paket['laeuft_ab'] < $neuerStart)) {
+                        throw new DomainException('Der neue Termin liegt außerhalb der Paketlaufzeit.');
+                    }
+                }
+                Tenant::update('bookings', $id, [
+                    'start' => $neuerStart, 'ende' => $ende, 'trainer_id' => $trainerId, 'location_id' => $ort,
+                ]);
+                Erinnerungen::neuPlanen($id);
+                Audit::schreiben('geaendert', 'booking', $id, 'Umgebucht auf ' . Util::datumZeit($neuerStart));
+                return [true, ''];
+            });
+        } catch (DomainException $e) {
+            return [false, $e->getMessage()];
         }
-        if (trim($neuerStart) === '') {
-            return [false, 'Es fehlt der neue Zeitpunkt. Bitte Tag und Uhrzeit wählen.'];
-        }
-        $dauer = (strtotime((string) $b['ende']) - strtotime((string) $b['start'])) / 60;
-        $ende  = date('Y-m-d H:i:s', strtotime($neuerStart) + (int) $dauer * 60);
-        $trainerId = $trainerId ?: (int) $b['trainer_id'];
-
-        if (self::kollidiert($trainerId, $neuerStart, $ende, $id)) {
-            return [false, 'Zu dieser Zeit liegt bereits ein Termin.'];
-        }
-        Tenant::update('bookings', $id, [
-            'start' => $neuerStart, 'ende' => $ende, 'trainer_id' => $trainerId,
-        ]);
-        /* Die Fälligkeiten wandern mit. Eine für den alten Zeitpunkt schon
-           versendete Erinnerung bleibt im Protokoll und wird für den neuen
-           erneut geplant – der Kunde hat den alten Termin im Kalender. */
-        Erinnerungen::neuPlanen($id);
-        Audit::schreiben('geaendert', 'booking', $id, 'Umgebucht auf ' . Util::datumZeit($neuerStart));
-        return [true, ''];
     }
 
     private static function wartelisteNachruecken(int $bookingId): void

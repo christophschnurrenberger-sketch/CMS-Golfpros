@@ -54,8 +54,11 @@ final class Videos
     {
         $satz = array_intersect_key($daten, array_flip([
             'video_id', 'vergleich_video_id', 'customer_id', 'titel', 'zeichnungen',
-            'pro_analyse', 'ai_analyse', 'ai_bestaetigt', 'empfehlungen', 'status',
+            'pro_analyse', 'ai_analyse', 'ai_bestaetigt', 'empfehlungen', 'privat',
         ]));
+        // Eine neue Fassung bleibt bis zur ausdrücklichen Freigabe privat.
+        $satz['status'] = 'entwurf';
+        $satz['freigegeben'] = null;
         if ($id > 0) {
             Tenant::update('video_analyses', $id, $satz);
             Audit::schreiben('geaendert', 'video_analysis', $id, (string) ($satz['titel'] ?? ''));
@@ -65,25 +68,42 @@ final class Videos
         return Tenant::insert('video_analyses', $satz);
     }
 
-    /** Freigeben heißt: Der Kunde sieht sie im Portal und bekommt eine Mail. */
-    public static function freigeben(int $id): void
+    /** Derselbe Nachweis für Portal, Videodatei und deren Vorschau. */
+    public static function sichtbar(int $kunde, int $video): bool
     {
-        $a = Tenant::find('video_analyses', $id);
-        if (!$a || $a['status'] === 'freigegeben') {
-            return;
-        }
-        Tenant::update('video_analyses', $id, ['status' => 'freigegeben', 'freigegeben' => Util::jetzt()]);
+        return $kunde > 0 && Tenant::modul('video') && Tenant::count('video_analyses',
+            "customer_id=:k AND video_id=:v AND status='freigegeben' AND freigegeben IS NOT NULL",
+            ['k' => $kunde, 'v' => $video]) > 0;
+    }
 
-        $kunde = Tenant::find('customers', (int) $a['customer_id']);
-        if ($kunde && (string) $kunde['email'] !== '') {
-            Mail::anKunden($kunde, 'Deine Schwunganalyse ist fertig',
-                "Hallo " . $kunde['vorname'] . ",\n\n"
-                . "ich habe mir dein Video angesehen und die Analyse für dich zusammengestellt.\n\n"
-                . "Du findest sie mit allen Markierungen und meinen Anmerkungen in deinem Bereich.",
-                ['knopf_text' => 'Analyse ansehen', 'knopf_url' => Customers::zugangLink($kunde)]);
+    public static function widerrufen(int $id): void
+    {
+        if (Tenant::updateWhere('video_analyses', ['status' => 'entwurf', 'freigegeben' => null],
+                "id=:i AND status='freigegeben'", ['i' => $id])) {
+            Audit::schreiben('widerrufen', 'video_analysis', $id);
         }
-        Gamification::punkte((int) $a['customer_id'], 30, 'Analyse erhalten');
-        Audit::schreiben('veroeffentlicht', 'video_analysis', $id, 'Für den Kunden freigegeben');
+    }
+
+    public static function freigeben(int $id): bool
+    {
+        return DB::mitSperrversuch(static function () use ($id) {
+            $a = Tenant::find('video_analyses', $id);
+            if (!$a || !$a['customer_id'] || $a['status'] !== 'entwurf') return false;
+            $video = Tenant::find('videos', (int) $a['video_id']);
+            $kunde = Tenant::find('customers', (int) $a['customer_id']);
+            if (!$video || !$kunde || $video['customer_id'] != $kunde['id']) return false;
+            if (!Tenant::updateWhere('video_analyses', ['status'=>'freigegeben','freigegeben'=>Util::jetzt()],
+                "id=:i AND status='entwurf' AND customer_id=:k AND video_id=:v",
+                ['i'=>$id, 'k'=>$kunde['id'], 'v'=>$video['id']])) return false;
+            if ((string) $kunde['email'] !== '') {
+                DB::nachCommit(static fn() => Mail::anKunden($kunde, 'Deine Schwunganalyse ist fertig',
+                    "Hallo " . $kunde['vorname'] . ",\n\ndeine Analyse liegt im Spielerbereich unter Training bereit.",
+                    ['knopf_text'=>'Analyse ansehen','knopf_url'=>Customers::zugangLink($kunde)]));
+            }
+            Gamification::punkte((int) $a['customer_id'], 30, 'Analyse erhalten');
+            Audit::schreiben('veroeffentlicht', 'video_analysis', $id, 'Für den Kunden freigegeben');
+            return true;
+        });
     }
 
     /**

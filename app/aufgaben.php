@@ -21,14 +21,15 @@ switch (App::aktion()) {
     case 'erledigt':
         $id = App::postInt('id');
         $a = Tenant::find('tasks', $id);
-        if ($a) {
+        if ($a && in_array((int) $a['user_id'], [0, Auth::id()], true)) {
             Tenant::update('tasks', $id, ['erledigt' => $a['erledigt'] ? null : Util::jetzt()]);
         }
         break;
 
     case 'loeschen':
-        Tenant::delete('tasks', App::postInt('id'));
-        App::melden('Aufgabe entfernt.');
+        if (Tenant::deleteWhere('tasks', 'id = :i AND (user_id = 0 OR user_id = :u)', ['i' => App::postInt('id'), 'u' => Auth::id()])) {
+            App::melden('Aufgabe entfernt.');
+        }
         break;
 }
 App::zurueck();

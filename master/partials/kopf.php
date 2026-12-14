@@ -44,6 +44,7 @@ $kNavi = [
 <title><?= Util::h($titel) ?> · <?= Marke::NAME ?> Master</title>
 <link rel="stylesheet" href="<?= Util::attr(App::asset('assets/css/schriften.css')) ?>">
 <link rel="stylesheet" href="<?= Util::attr(App::asset('assets/css/app.css')) ?>">
+<link rel="stylesheet" href="<?= Util::attr(App::asset('assets/css/teepilot.css')) ?>">
 <link rel="icon" href="<?= Util::attr(Marke::favicon()) ?>">
 <script>
 (function(){try{var t=localStorage.getItem('gp-thema')||'system';
@@ -57,12 +58,9 @@ document.documentElement.setAttribute('data-theme',d?'dunkel':'hell');}catch(e){
 
 <aside class="seitenleiste seitenleiste--master" aria-label="Betreiberzentrale">
   <div class="marke">
-    <span class="marke__zeichen"><?= Marke::zeichen(26) ?></span>
-    <span class="marke__text">
-      <span class="marke__name"><?= Marke::NAME ?></span>
-      <span class="marke__plan">Betreiberzentrale</span>
-    </span>
-    <span class="master-marke" title="Du arbeitest in der Betreiberzentrale, über allen Instanzen.">Master</span>
+    <a class="tp-logo" href="<?= Util::attr(App::url('/master/')) ?>" aria-label="TeePilot Manager · Betreiberzentrale">
+      <?= Marke::zeichen(27) ?><?= Marke::NAME ?><small>MANAGER</small>
+    </a>
     <button class="rundknopf nur-mobil" data-menue-zu aria-label="Menü schließen"><?= Icon::svg('x', 18) ?></button>
   </div>
 

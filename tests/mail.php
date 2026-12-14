@@ -39,7 +39,7 @@ if (($argv[1] ?? '') === '--server') {
         fwrite(STDERR, "Server: $fehler\n");
         exit(1);
     }
-    fwrite(STDOUT, "bereit\n");
+    fwrite(STDOUT, stream_socket_get_name($server, false) . "\n");
     while ($c = @stream_socket_accept($server, 30)) {
         $mitschrift = ['befehle' => [], 'daten' => '', 'tls' => $art === 'ssl'];
         $senden = static function (string $t) use ($c): void { fwrite($c, $t . "\r\n"); };
@@ -183,11 +183,16 @@ $serverStarten = static function (string $art, string $auth) use ($ordner, $zert
         proc_terminate($server);
         proc_close($server);
     }
-    $port = 25000 + random_int(0, 4000);
-    $protokoll = $ordner . '/protokoll-' . $port . '.jsonl';
+    // Port vom Betriebssystem reservieren lassen, auch bei parallelen Testläufen.
+    $port = 0;
+    $protokoll = $ordner . '/protokoll-' . bin2hex(random_bytes(6)) . '.jsonl';
     $server = proc_open([PHP_BINARY, __FILE__, '--server', (string) $port, $protokoll, $art, $auth, $zert],
         [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', $ordner . '/server.log', 'a']], $rohre);
-    fgets($rohre[1]);   // „bereit"
+    $adresse = trim((string) fgets($rohre[1]));
+    if (!preg_match('/^127[.]0[.]0[.]1:([1-9][0-9]*)$/D', $adresse, $m)) {
+        throw new RuntimeException('Lokaler SMTP-Testserver konnte nicht starten.');
+    }
+    $port = (int) $m[1];
     return [$port, $protokoll];
 };
 
@@ -205,8 +210,17 @@ $senden = static function (array $mail, string $an = 'kundin@example.org', bool 
 };
 
 $mitschrift = static function (string $protokoll): array {
-    $zeilen = is_file($protokoll) ? file($protokoll, FILE_IGNORE_NEW_LINES) : [];
-    return (array) json_decode((string) end($zeilen), true);
+    // Der Client kann schon beendet sein, während der Server nach QUIT noch schreibt.
+    $bis = hrtime(true) + 2_000_000_000;
+    do {
+        clearstatcache(true, $protokoll);
+        $text = is_file($protokoll) ? file_get_contents($protokoll) : '';
+        if ($text && str_ends_with($text, "\n")) {
+            return json_decode($text, true, flags: JSON_THROW_ON_ERROR);
+        }
+        usleep(10000);
+    } while (hrtime(true) < $bis);
+    throw new RuntimeException('Mitschrift des SMTP-Testservers fehlt.');
 };
 
 $smtp = static fn (int $port, string $secure, string $user = '', string $pass = '', array $mehr = []): array => $mehr + [

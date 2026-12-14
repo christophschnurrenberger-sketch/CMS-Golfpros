@@ -17,7 +17,7 @@ $schritte = ['Auswahl', 'Deine Angaben', 'Bezahlen'];
 
 if (App::get('erfolg') !== '') {
     $order = Tenant::find('orders', App::getInt('bestellung'));
-    if ($order === null) {
+    if ($order === null || !hash_equals(Checkout::rueckkehr((int) $order['id']), App::get('nachweis'))) {
         http_response_code(404);
         Oeffentlich::seite('Nicht gefunden', Oeffentlich::kasten('Bestellung nicht gefunden', '',
             Oeffentlich::meldung('Diese Bestellung gibt es nicht.', 'fehler')));
@@ -28,6 +28,7 @@ if (App::get('erfolg') !== '') {
      * statt einen Erfolg zu behaupten, den niemand bestätigt hat.
      */
     $bezahlt = (string) $order['status'] === 'bezahlt';
+    $klaeren = Tenant::count('order_items', "order_id = :o AND platzstatus = 'klaeren'", ['o' => (int) $order['id']]);
     Oeffentlich::seite('Danke', Oeffentlich::kasten(
         $bezahlt ? 'Danke für deinen Kauf' : 'Bestellung eingegangen', '',
         Oeffentlich::schritte($schritte, 3)
@@ -36,12 +37,9 @@ if (App::get('erfolg') !== '') {
         . '<div class="vorgang__erfolg-zeit">' . Util::h(Util::geld((int) $order['summe_cent'])) . '</div>'
         . '</div>'
         . '<p class="vorgang__text">'
-        . ($bezahlt
-           ? 'Die Zahlung ist eingegangen. Die Bestätigung mit allen Angaben ist an '
-             . Util::h((string) $order['email']) . ' unterwegs.'
-           : 'Die Bestellung ist angekommen. Sobald die Zahlung bestätigt ist – das dauert '
-             . 'meist nur Sekunden –, bekommst du die Bestätigung an '
-             . Util::h((string) $order['email']) . '.')
+        . ($order['zahlungsart'] === 'test' ? 'Demokauf mit simulierter Zahlung. ' : '')
+        . ($klaeren ? 'Zahlung eingegangen. Die Schule prüft deinen Platz. Bitte buche nicht erneut.'
+            : ($bezahlt ? 'Die Zahlung ist eingegangen.' : 'Die Bestellung ist eingegangen. Die Zahlung ist noch offen.'))
         . '</p>'
         . '<p class="vorgang__zurueck"><a href="' . Util::attr(Oeffentlich::url('/'))
         . '">Zurück zur Website</a></p>'
@@ -69,6 +67,15 @@ if ($produkt === null || (int) $produkt['aktiv'] !== 1) {
             : Oeffentlich::meldung('Zurzeit steht nichts zum Kauf bereit.', 'warnung')));
 }
 
+$event = null;
+if (in_array($produkt['art'], ['workshop', 'event'], true)) {
+    $event = Tenant::find('events', (int) $produkt['ref_id']);
+    if (!$event || !Events::verfuegbar() || !Events::offen($event) || !Events::freiePlaetze($event)
+        || $event['buchungsweg'] !== 'intern' || App::postInt('menge', 1) !== 1) {
+        Oeffentlich::seite('Kurs prüfen', Oeffentlich::kasten('Buchung nicht möglich', '',
+            'Bitte wähle einen freien Termin für eine Person oder kontaktiere die Schule.'));
+    }
+}
 $menge = max(1, min(20, App::postInt('menge', 1)));
 
 /* --------------------------------------------------------- Bestellen --- */
@@ -91,36 +98,47 @@ if (App::istPost() && App::aktion() === 'kaufen') {
               && (int) $produkt['bestand'] < $menge) {
         $fehler = 'Davon sind nur noch ' . (int) $produkt['bestand'] . ' Stück da.';
     } else {
-        $kundeId = Oeffentlich::kundeFinden($email, $vorname, $nachname, $telefon);
+        try {
+            $orderId = DB::mitSperrversuch(static function () use ($event,$email,$vorname,$nachname,$telefon,$produkt,$menge,$code) {
+                if ($event) Events::sperren((int) $event['id']);
+                $kundeId = Oeffentlich::kundeFinden($email, $vorname, $nachname, $telefon);
 
-        $orderId = Commerce::bestellen([[
-            'product_id' => (int) $produkt['id'],
-            'titel'      => (string) $produkt['name'],
-            'menge'      => $menge,
-            'preis_cent' => (int) $produkt['preis_cent'],
-            'steuersatz' => (int) $produkt['steuersatz'],
-        ]], [
-            'customer_id' => $kundeId,
-            'email'       => $email,
-            'name'        => trim($vorname . ' ' . $nachname),
-            'rabattcode'  => $code,
-            'quelle'      => 'website',
-            'notiz'       => trim(App::post('notiz')),
-        ]);
+                $orderId = Commerce::bestellen([[
+                    'product_id' => (int) $produkt['id'],
+                    'titel'      => (string) $produkt['name'],
+                    'menge'      => $menge,
+                    'preis_cent' => (int) $produkt['preis_cent'],
+                    'steuersatz' => (int) $produkt['steuersatz'],
+                ]], [
+                    'customer_id' => $kundeId,
+                    'email'       => $email,
+                    'name'        => trim($vorname . ' ' . $nachname),
+                    'rabattcode'  => $code,
+                    'quelle'      => 'website',
+                    'zahlungsart' => Stripe::eingerichtet() ? 'karte' : 'ueberweisung',
+                    'notiz'       => trim(App::post('notiz')),
+                ]);
 
-        Oeffentlich::einwilligung($kundeId, 0, 'kauf',
-            'Einwilligung zur Verarbeitung der Angaben für Kauf und Abwicklung.', 'kaufen.php');
-        if (App::postBool('newsletter')) {
-            Tenant::update('customers', $kundeId, ['newsletter' => 1]);
-            Oeffentlich::einwilligung($kundeId, 0, 'newsletter',
-                'Einwilligung zum Empfang des Newsletters, erteilt beim Kauf.', 'kaufen.php');
+                Oeffentlich::einwilligung($kundeId, 0, 'kauf',
+                    'Einwilligung zur Verarbeitung der Angaben für Kauf und Abwicklung.', 'kaufen.php');
+                if (App::postBool('newsletter')) {
+                    Tenant::update('customers', $kundeId, ['newsletter' => 1]);
+                    Oeffentlich::einwilligung($kundeId, 0, 'newsletter',
+                        'Einwilligung zum Empfang des Newsletters, erteilt beim Kauf.', 'kaufen.php');
+                }
+                if ($event) Checkout::reservieren($orderId);
+                return $orderId;
+            });
+        } catch (DomainException $e) {
+            Oeffentlich::seite('Kurs prüfen', Oeffentlich::kasten('Buchung nicht möglich', '',
+                Oeffentlich::meldung($e->getMessage(), 'fehler')));
         }
 
         [$url, $stripeFehler] = Stripe::checkout(
             $orderId,
             App::absolut('/kaufen.php') . '?' . http_build_query([
                 'w' => (string) (Tenant::workspace()['slug'] ?? ''),
-                'erfolg' => 1, 'bestellung' => $orderId,
+                'erfolg' => 1, 'bestellung' => $orderId, 'nachweis' => Checkout::rueckkehr($orderId),
             ]),
             App::absolut('/kaufen.php') . '?' . http_build_query([
                 'w' => (string) (Tenant::workspace()['slug'] ?? ''), 'p' => (int) $produkt['id'],
@@ -141,6 +159,10 @@ $einzel = (int) $produkt['preis_cent'];
 $summe  = $einzel * $menge;
 
 $inhalt = Oeffentlich::schritte($schritte, 2);
+if ($event) {
+    $angebot = ['preis_cent'=>(int) $produkt['preis_cent']] + $event;
+    $inhalt .= '<p class="vorgang__text">' . Util::h(Events::details($angebot)) . '</p>';
+}
 if ($fehler !== '') {
     $inhalt .= Oeffentlich::meldung($fehler, 'fehler');
 }
@@ -205,12 +227,12 @@ $inhalt .= '<label class="einwilligung"><input type="checkbox" name="agb" value=
          . '<span>Ich möchte Tipps und Termine per E-Mail bekommen. Abbestellen geht jederzeit '
          . 'mit einem Klick.</span></label>'
          . '<button class="knopf" type="submit">'
-         . (Stripe::eingerichtet() ? 'Weiter zur Zahlung' : 'Jetzt kaufen') . '</button>'
+         . (Tenant::workspace()['demo'] ? 'Demokauf testen' : (Stripe::eingerichtet() ? 'Weiter zur Zahlung' : 'Jetzt bestellen')) . '</button>'
          . '<p class="vorgang__klein">'
-         . (Stripe::eingerichtet()
-            ? 'Die Zahlung läuft über Stripe – Karte, Apple Pay, Google Pay oder SEPA. '
-              . 'Kartendaten werden nicht auf diesem Server gespeichert.'
-            : 'Du bekommst eine Rechnung per E-Mail.')
+         . ($event ? 'Dein Platz wird für ' . Checkout::MINUTEN . ' Minuten reserviert. Erst die Buchungsbestätigung sichert die Teilnahme. ' : '')
+         . (Tenant::workspace()['demo'] ? 'Simulierte Zahlung mit Beispieldaten.' :
+            (Stripe::eingerichtet() ? 'Die Zahlung läuft über Stripe. Kartendaten werden hier nicht gespeichert.'
+              : 'Die Zahlung bleibt offen. Bitte kläre die Bezahlung mit der Schule.'))
          . '</p></form>';
 
 Oeffentlich::seite('Kaufen · ' . Tenant::name(),

@@ -596,3 +596,32 @@
 .portal .pt-reise__fuss { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 22px; }
 .portal .pt-link { color: var(--marke); border-bottom: 1px solid currentColor; }
 .portal .portal__titel + .pt-reise { margin-top: clamp(16px, 3vw, 24px); }
+
+/* TeePilot 2.0 · Spielerbereich */
+.portal__inhalt { max-width:920px; }
+.portal__titel { font-size:clamp(28px,5vw,42px); font-weight:600; margin-bottom:22px; }
+.pt-platz { position:relative; isolation:isolate; border-radius:22px; overflow:hidden; background:#0a3027 url(../golf/morgen.svg) right center/cover no-repeat; padding:clamp(22px,4vw,36px); color:#fff; }
+.pt-platz::before { content:""; position:absolute; inset:0; z-index:-1; background:linear-gradient(90deg,#0b3027 0%,#0b3027db 34%,transparent 77%); }
+.pt-platz>span { font:22px var(--hand); color:#e1f3bd; }
+.pt-platz h2 { font-size:clamp(25px,4vw,34px); font-weight:600; letter-spacing:-.04em; line-height:1.12; color:white; margin:7px 0 18px; max-width:70%; overflow-wrap:anywhere; }
+.pt-platz p { display:flex; align-items:center; gap:10px; font-size:15px; margin:6px 0; color:white; max-width:66%; }
+.pt-platz p svg { flex:none; }
+.portal .pt-platz a { display:inline-flex; align-items:center; gap:15px; margin-top:18px; background:#fcf9f0; border-radius:12px; min-height:44px; padding:10px 18px; color:#103c30; font-size:15px; font-weight:600; }
+.pt-jetzt { display:flex; gap:14px; flex-wrap:wrap; }
+.portal .pt-jetzt a { display:flex; align-items:center; gap:15px; flex:1 1 270px; padding:18px; border-radius:16px; border:1px solid var(--rand); background:#fff; color:var(--marke); }
+.pt-jetzt span { flex:1; color:var(--text-3); font-size:13px; overflow-wrap:anywhere; }
+.pt-jetzt strong { display:block; font-size:16px; color:var(--text); margin-top:5px; line-height:1.25; }
+.portal :focus-visible { outline:3px solid var(--marke); outline-offset:3px; }
+.portal .pt-platz :focus-visible { outline-color:white; }
+@media (max-width:650px) {
+  .pt-platz { background-position:81% center; }
+  .pt-platz::before { background:linear-gradient(90deg,#0b3027 0%,#0b3027cb 50%,#0b302748); }
+  .pt-platz h2, .pt-platz p { max-width:91%; }
+  .pt-platz p { font-size:14px; }
+  .portal .pt-jetzt a { padding:15px; }
+  .portal__navi-teil { min-width:0; font-size:11px; }
+}
+.portal .portal__titel { margin-bottom:22px; }
+.pt-ergebnis { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-top:18px; font-size:14px; }
+.pt-ergebnis input { margin-top:6px; min-height:44px; }
+.pt-ergebnis button { grid-column:1/-1; }

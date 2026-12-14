@@ -4,6 +4,7 @@ require __DIR__ . '/../lib/bootstrap.php';
 require __DIR__ . '/partials/helfer.php';
 
 Auth::fordern('modul.events');
+Auth::fordern('events.view');
 
 $id = App::getInt('id');
 $event = Tenant::find('events', $id);
@@ -14,20 +15,106 @@ if (!$event) {
 
 if (App::istPost()) {
     Auth::csrfFordern();
-    Auth::fordern('events.write');
     $aktion = App::aktion();
+    if (in_array($aktion, ['reihe','verschieben','teilnahme'], true)) {
+        Auth::fordern($aktion === 'teilnahme' ? 'events.checkin' : 'events.write');
+        try {
+            if ($aktion === 'teilnahme') {
+                Kursreihe::anwesenheit($id, App::postInt('teil'), App::postInt('teilnahme'), App::post('stand'));
+            } elseif ($aktion === 'reihe') {
+                Kursreihe::anlegen($id, [App::post('tag2'), App::post('tag3'), App::post('tag4')]);
+            } else {
+                Kursreihe::verschieben($id, App::postInt('teil'), App::post('tag'));
+            }
+            App::melden('Kursreihe aktualisiert.');
+        } catch (DomainException $e) {
+            App::melden($e->getMessage(), 'fehler');
+        }
+        App::weiter('/app/event.php?id=' . $id . '#kursreihe');
+    }
+    if ($aktion === 'checkin') {
+        Auth::fordern('events.checkin');
+        $reg = App::postInt('anmeldung_id');
+        $json = ($_SERVER['HTTP_ACCEPT'] ?? '') === 'application/json';
+        try {
+            $meldung = Events::einchecken($reg, $id, App::post('zustand', 'da'));
+            if ($json) {
+                header('Content-Type: application/json');
+                exit(Util::json(['ok' => true]));
+            }
+            App::melden($meldung);
+        } catch (DomainException $e) {
+            if ($json) {
+                http_response_code(409);
+                exit;
+            }
+            App::melden($e->getMessage(), 'fehler');
+        }
+        App::weiter('/app/event.php?id=' . $id . (App::get('sort') === 'name' ? '&sort=name' : '') . '#platz-' . $reg);
+    }
+    Auth::fordern('events.write');
 
+    if ($aktion === 'nachweis') {
+        Auth::fordern('payments.write');
+        Auth::fordern('modul.payments');
+        Auth::fordern('events.nachweise');
+        try {
+            $nr = App::postInt('nachweis_id');
+            $daten = [];
+            foreach (['grund','referenz','gebucht_am','bezahlt_am','betrag','erstattet','status','waehrung','quelle_id','ziel_id'] as $feld) {
+                $daten[$feld] = App::post($feld);
+            }
+            if ($nr) {
+                Kursnachweis::korrigieren($id, $nr, $daten);
+            } else {
+                Kursnachweis::erfassen($id, $daten);
+            }
+            App::melden('Nachweis abgeglichen. Es wurde keine Zahlung ausgelöst.');
+        } catch (DomainException $e) {
+            App::melden($e->getMessage(), 'fehler');
+        }
+        App::weiter('/app/event.php?id=' . $id . '#nachweise');
+    }
+    if (in_array($aktion, ['entwurf', 'widerruf'], true)) {
+        Auth::fordern('events.kontakt');
+        $reg = App::postInt('anmeldung_id');
+        try {
+            if ($aktion === 'entwurf') {
+                Kurskontakt::entwurf($id, $reg);
+                App::melden('Lokaler Entwurf gespeichert. Nichts versendet.');
+            } else {
+                $anmeldung = Tenant::one('event_registrations', 'id = :r AND event_id = :e', ['r' => $reg, 'e' => $id]);
+                if (!$anmeldung) throw new DomainException('Teilnahme nicht gefunden.');
+                Kurskontakt::wunsch($reg, (int) $anmeldung['customer_id'], false, 'schule');
+                App::melden('Kontaktwunsch zurückgenommen.');
+            }
+        } catch (DomainException $e) {
+            App::melden($e->getMessage(), 'fehler');
+        }
+        App::weiter('/app/event.php?id=' . $id . '#folge');
+    }
     if ($aktion === 'speichern') {
-        Events::speichern([
-            'titel' => App::post('titel'), 'art' => App::post('art'),
-            'beschreibung' => App::post('beschreibung'),
-            'start' => App::post('start') . ' ' . App::post('start_zeit') . ':00',
-            'ende' => App::post('ende') . ' ' . App::post('ende_zeit') . ':00',
-            'kapazitaet' => max(1, App::postInt('kapazitaet')),
-            'preis_cent' => Util::centAus(App::post('preis')),
-            'ort_text' => App::post('ort_text'), 'location_id' => App::postInt('location_id'),
-            'status' => App::post('status'), 'warteliste' => App::postBool('warteliste') ? 1 : 0,
-        ], $id);
+        try {
+            Events::speichern([
+                'titel' => App::post('titel'), 'art' => App::post('art'),
+                'beschreibung' => App::post('beschreibung'),
+                'start' => App::post('start') . ' ' . App::post('start_zeit') . ':00',
+                'ende' => App::post('ende') . ' ' . App::post('ende_zeit') . ':00',
+                'kapazitaet' => App::post('kapazitaet'),
+                'preis_cent' => Events::preis(App::post('preis')),
+                'ort_text' => App::post('ort_text'), 'location_id' => App::postInt('location_id', (int) $event['location_id']),
+                'trainer_id' => App::postInt('trainer_id', (int) $event['trainer_id']),
+                'kursrolle' => App::post('kursrolle', $event['kursrolle']),
+                'buchungsweg' => App::post('buchungsweg', $event['buchungsweg']),
+                'extern_url' => App::post('extern_url', $event['extern_url']),
+                'storno' => App::post('storno', $event['storno']),
+                'folgeziele' => Events::prioritaeten((array) ($_POST['folge'] ?? [])),
+                'status' => App::post('status'), 'warteliste' => App::postBool('warteliste') ? 1 : 0,
+            ], $id);
+        } catch (DomainException $e) {
+            App::melden($e->getMessage(), 'fehler');
+            App::weiter('/app/event.php?id=' . $id);
+        }
         App::melden('Event gespeichert.');
     }
     if ($aktion === 'anmelden') {
@@ -35,19 +122,23 @@ if (App::istPost()) {
         App::melden($meldung, $ok ? 'erfolg' : 'info');
     }
     if ($aktion === 'abmelden') {
-        Events::abmelden(App::postInt('anmeldung_id'));
-        App::melden('Abgemeldet. Der Nächste auf der Warteliste ist nachgerückt.');
-    }
-    if ($aktion === 'checkin') {
-        Events::einchecken(App::postInt('anmeldung_id'));
+        App::melden(Events::abmelden(App::postInt('anmeldung_id'), $id), 'info');
     }
     if ($aktion === 'bezahlt') {
-        Tenant::update('event_registrations', App::postInt('anmeldung_id'), ['bezahlt' => 1]);
+        Auth::fordern('modul.payments');
+        Auth::fordern('payments.write');
+        if (Events::finanzen()) {
+            Tenant::updateWhere('event_registrations', ['bezahlt' => 1],
+                "id = :r AND event_id = :e AND status = 'angemeldet'", ['r' => App::postInt('anmeldung_id'), 'e' => $id]);
+        }
     }
     App::weiter('/app/event.php?id=' . $id);
 }
 
-$angemeldet = Events::anmeldungen($id, 'angemeldet');
+$angemeldet = DB::all("SELECT r.*, c.vorname, c.nachname FROM event_registrations r
+    JOIN customers c ON c.id = r.customer_id AND c.workspace_id = r.workspace_id
+    WHERE r.workspace_id = :w AND r.event_id = :e AND r.status = 'angemeldet' ORDER BY r.id",
+    ['w' => Tenant::id(), 'e' => $id]);
 $warteliste = Events::anmeldungen($id, 'warteliste');
 $frei = Events::freiePlaetze($event);
 
@@ -55,95 +146,46 @@ $titel = (string) $event['titel'];
 $unter = Util::datumLang((string) $event['start']) . ' · ' . count($angemeldet) . ' von '
        . (int) $event['kapazitaet'] . ' Plätzen belegt';
 $brotkrumen = [['Events', '/app/events.php'], [(string) $event['titel'], null]];
-$aktionen = Auth::darf('events.write')
+$hinzufuegen = $event['buchungsweg'] !== 'extern' && Auth::darf('events.write')
+    && $event['start'] > Events::jetzt() && in_array($event['status'], ['geplant','veroeffentlicht'], true);
+$aktionen = $hinzufuegen
     ? '<button class="btn btn--primaer" data-modal-auf="modal-anmelden">'
       . Icon::svg('user-plus', 15) . ' Teilnehmer hinzufügen</button>' : '';
 require __DIR__ . '/partials/kopf.php';
 ?>
 
-<div class="raster raster--4 mb-5">
-  <?= kennzahl('Angemeldet', count($angemeldet) . ' / ' . (int) $event['kapazitaet'], ['icon' => 'customers']) ?>
-  <?= kennzahl('Warteliste', (string) count($warteliste), ['icon' => 'clock',
-        'fuss' => count($warteliste) > 0 ? 'ein zweiter Termin lohnt sich' : '']) ?>
-  <?= kennzahl('Umsatz', Util::geld(Events::umsatz($id)), ['icon' => 'euro', 'fuss' => 'bezahlte Plätze']) ?>
-  <?= kennzahl('Eingecheckt', (string) count(array_filter($angemeldet, static fn($a) => $a['eingecheckt'])),
-        ['icon' => 'check']) ?>
-</div>
-
 <div class="raster raster--haupt-neben">
   <div class="stapel">
-    <div class="karte">
-      <div class="karte__kopf"><h2>Teilnehmer</h2>
-        <span class="pille"><?= count($angemeldet) ?></span></div>
-      <?php if ($angemeldet === []): ?>
-        <div class="karte__koerper">
-          <?= leerzustand('customers', 'Noch keine Anmeldungen',
-                'Sobald das Event veröffentlicht ist, können sich Kunden über die Website anmelden. '
-                . 'Du kannst auch direkt jemanden eintragen.', []) ?>
-        </div>
-      <?php else: ?>
-        <div class="tabelle-huelle">
-          <table class="tabelle">
-            <thead><tr><th>Teilnehmer</th><th>Bezahlt</th><th>Check-in</th><th></th></tr></thead>
-            <tbody>
-            <?php foreach ($angemeldet as $a): ?>
-              <tr>
-                <td><?= person(Customers::nameVonId((int) $a['customer_id']),
-                      ['url' => '/app/kunde.php?id=' . (int) $a['customer_id']]) ?></td>
-                <td>
-                  <?php if ((int) $a['bezahlt'] === 1): ?>
-                    <?= pille('bezahlt', 'erfolg') ?>
-                  <?php elseif (Auth::darf('events.write')): ?>
-                    <form method="post"><?= Auth::csrfFeld() ?>
-                      <input type="hidden" name="aktion" value="bezahlt">
-                      <input type="hidden" name="anmeldung_id" value="<?= (int) $a['id'] ?>">
-                      <button class="btn btn--klein" type="submit">als bezahlt</button></form>
-                  <?php endif; ?>
-                </td>
-                <td>
-                  <?php if ($a['eingecheckt']): ?>
-                    <span style="color:var(--erfolg)"><?= Icon::svg('check', 16) ?></span>
-                  <?php elseif (Auth::darf('events.write')): ?>
-                    <form method="post"><?= Auth::csrfFeld() ?>
-                      <input type="hidden" name="aktion" value="checkin">
-                      <input type="hidden" name="anmeldung_id" value="<?= (int) $a['id'] ?>">
-                      <button class="btn btn--klein" type="submit">Check-in</button></form>
-                  <?php endif; ?>
-                </td>
-                <td class="aktionen">
-                  <?php if (Auth::darf('events.write')): ?>
-                    <form method="post" data-bestaetigen="Teilnehmer abmelden? Der Erste auf der Warteliste rückt nach.">
-                      <?= Auth::csrfFeld() ?>
-                      <input type="hidden" name="aktion" value="abmelden">
-                      <input type="hidden" name="anmeldung_id" value="<?= (int) $a['id'] ?>">
-                      <button class="btn btn--klein btn--geist btn--nur-symbol" type="submit"
-                              aria-label="Abmelden"><?= Icon::svg('x', 14) ?></button>
-                    </form>
-                  <?php endif; ?>
-                </td>
-              </tr>
-            <?php endforeach; ?>
-            </tbody>
-          </table>
-        </div>
-      <?php endif; ?>
-    </div>
+    <?php require __DIR__ . '/partials/teilnehmer.php'; ?>
+    <?php if ($event['kursrolle'] === 'platzreife') require __DIR__ . '/partials/reihe.php'; ?>
 
+    <?php if ($event['kursrolle'] === 'schnupperkurs' && $bearbeiten && Auth::darf('events.kontakt')) {
+        require __DIR__ . '/partials/kursabschluss.php';
+    } ?>
+    <?php if ($event['kursrolle'] === 'schnupperkurs' && Kursnachweis::erlaubt()) {
+        require __DIR__ . '/partials/kursnachweise.php';
+    } ?>
     <?php if ($warteliste !== []): ?>
-    <div class="karte">
+    <div class="karte kursliste">
       <div class="karte__kopf"><h3>Warteliste</h3>
         <span class="pille pille--warnung"><?= count($warteliste) ?></span>
         <div class="fueller"></div>
-        <span class="klein gedimmt">rücken automatisch nach</span></div>
+        <span class="klein gedimmt">nach Reihenfolge der Anmeldung</span></div>
       <div class="karte__koerper karte__koerper--eng">
         <div class="stapel stapel--eng">
           <?php foreach ($warteliste as $i => $a): ?>
             <div class="reihe" style="padding:6px">
               <span class="gedimmt-2 mono" style="width:24px"><?= $i + 1 ?>.</span>
               <?= person(Customers::nameVonId((int) $a['customer_id']),
-                    ['url' => '/app/kunde.php?id=' . (int) $a['customer_id']]) ?>
+                    Auth::darf('customers.view') ? ['url' => '/app/kunde.php?id=' . (int) $a['customer_id']] : []) ?>
               <div class="fueller"></div>
-              <span class="winzig gedimmt-2"><?= Util::h(Util::relativ((string) $a['erstellt'])) ?></span>
+              <?php if (Auth::darf('events.write')): ?>
+                <form method="post" data-bestaetigen="Von der Warteliste abmelden?">
+                  <?= Auth::csrfFeld() ?>
+                  <input type="hidden" name="anmeldung_id" value="<?= (int) $a['id'] ?>">
+                  <button class="btn" name="aktion" value="abmelden">Abmelden</button>
+                </form>
+              <?php endif; ?>
             </div>
           <?php endforeach; ?>
         </div>
@@ -152,7 +194,8 @@ require __DIR__ . '/partials/kopf.php';
     <?php endif; ?>
   </div>
 
-  <form method="post" class="karte">
+  <?php if (Auth::darf('events.write')): ?>
+  <form method="post" class="karte kursliste">
     <?= Auth::csrfFeld() ?>
     <input type="hidden" name="aktion" value="speichern">
     <div class="karte__kopf"><h3>Event</h3></div>
@@ -187,11 +230,13 @@ require __DIR__ . '/partials/kopf.php';
                    value="<?= Util::attr(number_format((int) $event['preis_cent'] / 100, 2, ',', '')) ?>">
             <span class="eingabe-gruppe__anhang"><?= Util::h(Tenant::waehrung()) ?></span></div></div>
       </div>
+      <?php require __DIR__ . '/partials/veranstaltungsort.php'; ?>
       <div class="feld"><label class="feld__label" for="e-ort">Ort (freier Text)</label>
         <input class="eingabe" id="e-ort" name="ort_text" value="<?= Util::attr((string) $event['ort_text']) ?>"
                placeholder="Mallorca, Golf Park Puntiró"></div>
       <div class="feld"><label class="feld__label" for="e-text">Beschreibung</label>
         <textarea class="eingabe" id="e-text" name="beschreibung" rows="5" data-waechst><?= Util::h((string) $event['beschreibung']) ?></textarea></div>
+      <?php require __DIR__ . '/partials/folgeziele.php'; ?>
       <div class="feld"><label class="feld__label" for="e-status">Status</label>
         <select id="e-status" name="status">
           <?php foreach (['geplant' => 'Geplant (nicht sichtbar)', 'veroeffentlicht' => 'Veröffentlicht',
@@ -202,16 +247,19 @@ require __DIR__ . '/partials/kopf.php';
         </select></div>
       <label class="haken"><input type="checkbox" name="warteliste" value="1"<?= (int) $event['warteliste'] === 1 ? ' checked' : '' ?>>
         <span class="haken__text">Warteliste führen
-          <span class="haken__hinweis">Bei vollem Event können sich Kunden trotzdem eintragen und rücken automatisch nach.</span></span></label>
+          <span class="haken__hinweis">Bei vollem Event können sich Kunden trotzdem eintragen und nach Reihenfolge der Anmeldung.</span></span></label>
     </div>
     <?php if (Auth::darf('events.write')): ?>
       <div class="karte__fuss"><div class="fueller"></div>
         <button class="btn btn--primaer" type="submit">Speichern</button></div>
     <?php endif; ?>
   </form>
+  <?php else: ?>
+    <div class="karte karte__koerper"><?= Util::h(Events::details($event)) ?></div>
+  <?php endif; ?>
 </div>
 
-<?php if (Auth::darf('events.write')): ?>
+<?php if ($hinzufuegen): ?>
 <dialog class="modal modal--schmal" id="modal-anmelden">
   <form method="post">
     <?= Auth::csrfFeld() ?>
@@ -228,7 +276,7 @@ require __DIR__ . '/partials/kopf.php';
       <?php if ($frei <= 0): ?>
         <div class="hinweis hinweis--warnung">
           <?= Icon::svg('alert', 16) ?>
-          <div class="hinweis__text">Das Event ist voll. Der Teilnehmer landet auf der Warteliste.</div>
+          <div class="hinweis__text"><?= $event['warteliste'] ? 'Voll. Nur Warteliste möglich.' : 'Ausgebucht. Keine Warteliste.' ?></div>
         </div>
       <?php endif; ?>
     </div>

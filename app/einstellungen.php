@@ -531,7 +531,7 @@ require __DIR__ . '/partials/kopf.php';
     <div class="karte">
       <div class="karte__kopf"><h3>Stripe</h3>
         <div class="fueller"></div>
-        <?= pille(Stripe::eingerichtet() ? (Stripe::testmodus() ? 'Testschlüssel' : 'eingerichtet') : 'Testmodus',
+        <?= pille(Stripe::eingerichtet() ? (Stripe::testmodus() ? 'Testschlüssel' : 'eingerichtet') : 'Nicht verbunden',
               Stripe::eingerichtet() && !Stripe::testmodus() ? 'erfolg' : 'warnung') ?>
       </div>
       <div class="karte__koerper">
@@ -539,8 +539,8 @@ require __DIR__ . '/partials/kopf.php';
           <p class="klein">Zahlungen laufen über Stripe. Unterstützt sind Kreditkarte,
             SEPA-Lastschrift, Apple Pay und Google Pay.</p>
         <?php else: ?>
-          <p class="klein">Ohne Schlüssel läuft alles im Testmodus: Bestellungen werden angelegt
-            und als bezahlt verbucht, es fließt aber kein Geld. Für echte Zahlungen:</p>
+          <p class="klein">Ohne Schlüssel bleiben Bestellungen offen. Nur die Demo simuliert Zahlungseingänge.
+            Für die Anbindung sind folgende Schritte nötig.</p>
           <ol class="klein gedimmt" style="line-height:1.9;padding-left:1.2em">
             <li>Konto bei stripe.com anlegen</li>
             <li>Unter <em>Entwickler → API-Schlüssel</em> den geheimen Schlüssel kopieren</li>

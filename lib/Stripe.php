@@ -2,12 +2,8 @@
 /**
  * Stripe – die Zahlungsanbindung.
  *
- * Die Klasse arbeitet in zwei Betriebsarten. Mit hinterlegtem Schlüssel
- * spricht sie die Stripe-API. Ohne Schlüssel läuft sie im **Testmodus**:
- * Zahlungen werden angelegt und als bezahlt verbucht, aber es fließt kein
- * Geld. Das ist für Demo und Einrichtung gedacht und wird in der
- * Oberfläche deutlich gekennzeichnet – eine stille Scheinzahlung wäre
- * gefährlich.
+ * Die Demo bleibt lokal. In regulären Schulen bleibt eine Bestellung
+ * ohne eingerichtete Zahlungsanbindung offen.
  *
  * Die Anbindung nutzt Checkout Sessions statt eigener Kartenformulare:
  * Damit liegen Kartendaten nie auf dem eigenen Server, und die PCI-Pflichten
@@ -27,10 +23,7 @@ final class Stripe
     }
 
     /**
-     * Erzeugt eine Checkout-Sitzung und liefert die Adresse, auf die der
-     * Kunde geschickt wird. Ohne Schlüssel wird direkt auf die
-     * Erfolgsseite verwiesen und die Bestellung als bezahlt gebucht.
-     *
+     * Liefert die Weiterleitung für eine bereits angelegte Bestellung.
      * @return array{0:string,1:string} [URL, Fehlermeldung]
      */
     public static function checkout(int $orderId, string $erfolgUrl, string $abbruchUrl): array
@@ -40,10 +33,11 @@ final class Stripe
             return ['', 'Bestellung nicht gefunden.'];
         }
 
-        if (!self::eingerichtet()) {
+        if (Tenant::workspace()['demo']) {
             Commerce::alsBezahlt($orderId, 'test');
             return [$erfolgUrl . (str_contains($erfolgUrl, '?') ? '&' : '?') . 'test=1', ''];
         }
+        if (!self::eingerichtet()) return [$erfolgUrl, ''];
 
         $positionen = [];
         foreach (Tenant::all('order_items', 'order_id = :o', ['o' => $orderId]) as $i => $z) {
@@ -53,6 +47,15 @@ final class Stripe
             $positionen["line_items[{$i}][price_data][product_data][name]"] = (string) $z['titel'];
         }
 
+        if ((int) $order['rabatt_cent'] > 0) {
+            // Der Anbieter erhält die vereinbarte Endsumme. Einzelpositionen stehen auf dem Beleg.
+            $positionen = [
+                'line_items[0][quantity]' => 1,
+                'line_items[0][price_data][currency]' => strtolower($order['waehrung']),
+                'line_items[0][price_data][unit_amount]' => (int) $order['summe_cent'],
+                'line_items[0][price_data][product_data][name]' => 'Bestellung ' . $order['nummer'] . ' inkl. Rabatt',
+            ];
+        }
         $antwort = self::api('checkout/sessions', [
             'mode'        => 'payment',
             'success_url' => $erfolgUrl . (str_contains($erfolgUrl, '?') ? '&' : '?') . 'sitzung={CHECKOUT_SESSION_ID}',
@@ -63,9 +66,11 @@ final class Stripe
             'metadata[workspace_id]' => (string) Tenant::id(),
         ] + $positionen);
 
-        if (!isset($antwort['url'])) {
+        if (!isset($antwort['url'], $antwort['id'])) {
+            Checkout::freigeben($orderId);
             return ['', (string) ($antwort['error']['message'] ?? 'Stripe hat die Zahlung abgelehnt.')];
         }
+        Checkout::verbinden($orderId, (string) $antwort['id']);
         return [(string) $antwort['url'], ''];
     }
 

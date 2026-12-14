@@ -53,7 +53,7 @@ $kLogo     = (string) (Tenant::workspace()['logo'] ?? '');
     <?php else: ?>
       <span class="portal__marke-text"><?= Util::h(Tenant::name()) ?></span>
     <?php endif; ?>
-    <span class="portal__marke-zusatz">Dein Bereich</span>
+    <span class="portal__marke-zusatz">Mein Spielerbereich</span>
   </a>
   <div class="fueller"></div>
   <?php
@@ -89,7 +89,8 @@ $kLogo     = (string) (Tenant::workspace()['logo'] ?? '');
     ['training',  'Training', 'training'],
     ['fortschritt', 'Fortschritt', 'trend-up'],
     ['unterlagen', 'Unterlagen', 'folder'],
-  ] as [$kZiel, $kName, $kIcon]): ?>
+  ] as [$kZiel, $kName, $kIcon]):
+      if (($kZiel === 'training' && !$trainingSichtbar) || ($kZiel === 'fortschritt' && !$trainingAn)) continue; ?>
     <a class="portal__navi-teil<?= $ansicht === $kZiel ? ' ist-aktiv' : '' ?>"
        href="<?= Util::attr(App::url('/portal/?ansicht=' . $kZiel)) ?>">
       <?= Icon::svg($kIcon, 19) ?>

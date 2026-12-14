@@ -43,6 +43,7 @@ $kLogo      = (string) (Tenant::workspace()['logo'] ?? '');
 <?php /* Schrift vom eigenen Server: keine Verbindung zu Google beim Anmelden. */ ?>
 <link rel="stylesheet" href="<?= Util::attr(App::asset('assets/css/schriften.css')) ?>">
 <link rel="stylesheet" href="<?= Util::attr(App::asset('assets/css/app.css')) ?>">
+<link rel="stylesheet" href="<?= Util::attr(App::asset('assets/css/teepilot.css')) ?>">
 <link rel="icon" href="<?= Util::attr(Marke::favicon()) ?>">
 <script>
 /* Thema vor dem ersten Anstrich setzen – sonst blitzt Weiß auf. */
@@ -89,23 +90,7 @@ $kAkzent = Util::attr((string) $kBranding['akzent']);
 
 <aside class="seitenleiste">
   <div class="marke">
-    <?php /*
-     * Hat der Workspace ein eigenes Logo, steht seines hier – es ist sein
-     * Arbeitsplatz. Sonst die Bildmarke von TeePilot statt des früheren
-     * Anfangsbuchstabens im Farbverlauf. Unten im Fuß steht die Marke in
-     * jedem Fall, damit das Produkt nicht unsichtbar wird.
-     */ ?>
-    <span class="marke__zeichen">
-      <?php if ($kLogo !== '' && is_file(GP_ROOT . '/' . ltrim($kLogo, '/'))): ?>
-        <img src="<?= Util::attr(App::url($kLogo)) ?>" alt="">
-      <?php else: ?>
-        <?= Marke::zeichen(26) ?>
-      <?php endif; ?>
-    </span>
-    <span class="marke__text">
-      <span class="marke__name"><?= Util::h(Tenant::name()) ?></span>
-      <span class="marke__plan"><?= Util::h(Module::planName(Tenant::plan())) ?></span>
-    </span>
+    <a class="tp-logo" href="<?= Util::attr(App::url('/app/')) ?>"><?= Marke::zeichen(34) ?> TeePilot <small>PRO</small></a>
     <button class="rundknopf nur-mobil" data-menue-zu aria-label="Menü schließen"><?= Icon::svg('x', 18) ?></button>
   </div>
 
@@ -117,8 +102,23 @@ $kAkzent = Util::attr((string) $kBranding['akzent']);
         /* Offene Rechnungen von TeePilot – nur, wer sie auch sehen darf. */
         'account'  => Auth::darf('settings.allgemein') ? Betreiberrechnungen::anzahlOffenFuerInstanz(Tenant::id()) : 0,
     ];
-    foreach (Module::menue() as $kGruppe => $kEintraege):
-        $kGruppenName = Module::gruppenname((string) $kGruppe);
+    $kOptionen = [];
+    foreach (Module::menue() as $kListe) {
+        foreach ($kListe as $kEintrag) $kOptionen[$kEintrag['key']] = $kEintrag;
+    }
+    $kRubriken = [
+        '' => ['dashboard','calendar','bookings','customers','leads'],
+        'Training' => ['events','training','courses','video','packages','travel'],
+        'Geschäft' => ['analytics','invoices','payments','products'],
+        'Website & Marketing' => ['website','content','marketing','newsletter','automations','community','ai'],
+        'Verwaltung' => ['settings','account'],
+    ];
+    $kExtra = array_diff(array_keys($kOptionen), ...array_values($kRubriken));
+    if ($kExtra) $kRubriken['Weitere'] = $kExtra;
+    foreach ($kRubriken as $kGruppenName => $kKeys):
+        $kEintraege = [];
+        foreach ($kKeys as $kKey) if (isset($kOptionen[$kKey])) $kEintraege[] = $kOptionen[$kKey];
+        if (!$kEintraege) continue;
     ?>
       <div class="navi__gruppe">
         <?php if ($kGruppenName !== ''): ?>
@@ -143,7 +143,7 @@ $kAkzent = Util::attr((string) $kBranding['akzent']);
         ?>
           <a class="navi__link<?= $bereich === $kE['key'] ? ' ist-aktiv' : '' ?>" href="<?= Util::attr(App::url($kZiel)) ?>">
             <?= Icon::svg((string) $kE['icon'], 17) ?>
-            <span><?= Util::h((string) $kE['name']) ?></span>
+            <span><?= $kE['key'] === 'dashboard' ? 'Mein Tag' : Util::h((string) $kE['name']) ?></span>
             <?php if ($kZahl > 0): ?><span class="navi__zahl"><?= $kZahl ?></span><?php endif; ?>
           </a>
         <?php endforeach; ?>
@@ -195,19 +195,6 @@ $kAkzent = Util::attr((string) $kBranding['akzent']);
           <?= Icon::svg('logout', 16) ?> Abmelden</a>
       </div>
     </div>
-    <?php /*
-     * Die Marke ganz unten, klein und ruhig.
-     *
-     * Oben steht der Arbeitsplatz des Kunden – mit seinem Logo, wenn er
-     * eins hat. Damit das Produkt darüber nicht unsichtbar wird, steht es
-     * hier: eine Zeile, in der Farbe der Leiste, ohne Anspruch. Genau so
-     * wie auf der Website eines Pros, wo TeePilot auch nur im Fuß steht.
-     */ ?>
-    <div class="leiste-marke">
-      <?= Marke::zeichen(15) ?>
-      <span class="leiste-marke__name"><?= Marke::NAME ?></span>
-      <span class="leiste-marke__version"><?= Util::h(GP_VERSION) ?></span>
-    </div>
   </div>
 </aside>
 
@@ -234,15 +221,21 @@ $kAkzent = Util::attr((string) $kBranding['akzent']);
   <header class="kopf">
     <button class="rundknopf mobil-knopf" data-menue-auf aria-label="Menü öffnen"><?= Icon::svg('menu', 19) ?></button>
 
-    <button class="suchknopf" data-palette>
+    <div class="tp-schule">
+      <?php if ($kLogo !== '' && is_file(GP_ROOT . '/' . ltrim($kLogo, '/'))): ?>
+        <img src="<?= Util::attr(App::url($kLogo)) ?>" alt="">
+      <?php else: ?><?= Icon::svg('building', 18) ?><?php endif; ?>
+      <span><?= Util::h(Tenant::name()) ?></span>
+    </div>
+    <button class="suchknopf" data-palette aria-label="Suche öffnen">
       <?= Icon::svg('search', 16) ?>
-      <span>Suchen oder Befehl…</span>
+      <span>Suchen …</span>
       <span class="suchknopf__taste"><kbd>⌘</kbd><kbd>K</kbd></span>
     </button>
 
     <div class="kopf__rechts">
       <div class="aufklapp">
-        <button class="btn btn--primaer btn--klein" data-aufklapp>
+        <button class="btn btn--primaer btn--klein" data-aufklapp aria-label="Neu anlegen">
           <?= Icon::svg('plus', 15) ?> <span class="nicht-mobil">Neu</span>
         </button>
         <div class="aufklapp__menue">
@@ -316,6 +309,16 @@ $kAkzent = Util::attr((string) $kBranding['akzent']);
     </div>
   </header>
 
+  <?php if (empty($vollbild)): ?>
+    <nav class="tp-mobil" aria-label="Schnellzugriff">
+      <?php foreach (['dashboard' => ['Mein Tag','dashboard',''], 'calendar' => ['Kalender','calendar','kalender.php'],
+                       'customers' => ['Kunden','customers','kunden.php'], 'events' => ['Events','events','events.php']] as $kKey => [$kName,$kIcon,$kPfad]):
+          if (!isset($kOptionen[$kKey])) continue; ?>
+        <a href="<?= Util::attr(App::url('/app/' . $kPfad)) ?>"<?= $bereich === $kKey ? ' aria-current="page"' : '' ?>><?= Icon::svg($kIcon, 19) ?><?= $kName ?></a>
+      <?php endforeach; ?>
+      <button data-menue-auf><?= Icon::svg('menu', 19) ?>Mehr</button>
+    </nav>
+  <?php endif; ?>
   <main class="inhalt <?= Util::attr($inhaltKlasse ?? '') ?>">
     <?php $kMeldungen = App::meldungen(); if ($kMeldungen !== []): ?>
       <div class="meldungen">

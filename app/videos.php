@@ -4,6 +4,7 @@ require __DIR__ . '/../lib/bootstrap.php';
 require __DIR__ . '/partials/helfer.php';
 
 Auth::fordern('modul.video');
+Auth::fordern('video.view');
 
 if (App::istPost()) {
     Auth::csrfFordern();
@@ -14,6 +15,10 @@ if (App::istPost()) {
         $pfad  = '';
         $groesse = 0;
 
+        if ($datei && !in_array((int) $datei['error'], [UPLOAD_ERR_OK,UPLOAD_ERR_NO_FILE], true)) {
+            App::melden('Upload fehlgeschlagen. Prüfe die Dateigröße und wähle das Video erneut aus.', 'fehler');
+            App::weiter('/app/videos.php');
+        }
         if ($datei && (int) $datei['error'] === UPLOAD_ERR_OK) {
             $erlaubt = ['video/mp4' => 'mp4', 'video/quicktime' => 'mov', 'video/webm' => 'webm'];
             /* Aus dem Inhalt bestimmt, nicht aus der Angabe des Browsers. */
@@ -86,6 +91,7 @@ $titel = 'Videoanalyse';
 $unter = count($videos) . ' Videos · ' . Tenant::count('video_analyses') . ' Analysen';
 $aktionen = Auth::darf('video.write')
     ? '<button class="btn btn--primaer" data-modal-auf="modal-video">' . Icon::svg('upload', 15) . ' Video hochladen</button>' : '';
+$skripte = '<script src="' . Util::attr(App::asset('assets/js/video-upload.js')) . '"></script>';
 require __DIR__ . '/partials/kopf.php';
 ?>
 
@@ -151,7 +157,7 @@ require __DIR__ . '/partials/kopf.php';
 
 <?php if (Auth::darf('video.write')): ?>
 <dialog class="modal" id="modal-video">
-  <form method="post" enctype="multipart/form-data">
+  <form method="post" enctype="multipart/form-data" id="video-upload">
     <?= Auth::csrfFeld() ?>
     <input type="hidden" name="aktion" value="hochladen">
     <div class="modal__kopf"><h2>Video hochladen</h2>

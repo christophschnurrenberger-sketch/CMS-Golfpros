@@ -11,11 +11,12 @@ require __DIR__ . '/partials/helfer.php';
 
 Auth::fordern('modul.bookings');
 
+$finanzrecht = Events::finanzen();
 $istNeu = App::get('id') === 'neu';
 $id     = $istNeu ? 0 : App::getInt('id');
 $termin = $istNeu ? null : Tenant::find('bookings', $id);
 
-if (!$istNeu && !$termin) {
+if (!$istNeu && (!$termin || (Auth::rolle() === 'trainer' && (int) $termin['trainer_id'] !== Auth::id()))) {
     App::melden('Dieser Termin wurde nicht gefunden.', 'fehler');
     App::weiter('/app/kalender.php');
 }
@@ -47,11 +48,24 @@ if (App::istPost()) {
     Auth::fordern('bookings.write');
     $aktion = App::aktion();
 
+    if (in_array($aktion, ['aufgabe','teilen'], true)) {
+        Auth::fordern('modul.training');
+        Auth::fordern('training.write');
+        try {
+            Trainingsaufgabe::speichern($id, App::postInt('uebung'), App::post('ziel'),
+                $aktion === 'teilen' ? App::postInt('aufgabe') : 0);
+            App::melden($aktion === 'teilen' ? 'Übung freigegeben.' : 'Vorschau gespeichert.');
+        } catch (DomainException $e) {
+            App::melden($e->getMessage(), 'fehler');
+        }
+        App::weiter('/app/buchung.php?id=' . $id . '#uebung');
+    }
+
     if ($aktion === 'anlegen') {
         [$neueId, $fehler] = Bookings::buchen([
             'service_id'  => App::postInt('service_id'),
             'customer_id' => App::postInt('customer_id'),
-            'trainer_id'  => App::postInt('trainer_id'),
+            'trainer_id'  => (Auth::rolle() === 'trainer' ? Auth::id() : App::postInt('trainer_id')),
             'location_id' => App::postInt('location_id'),
             /*
              * Das Feld heisst 'datum' - unter diesem Namen liest die Seite
@@ -59,7 +73,7 @@ if (App::istPost()) {
              *
              * Eine von Hand eingetragene Uhrzeit sticht die angebotene:
              * Wer sie ausfuellt, meint sie auch. Die Kollisionspruefung
-             * laeuft trotzdem, ausser der Haken darunter ist gesetzt.
+             * laeuft auch dann.
              */
             'start'       => Util::zeitpunkt(
                 App::post('datum'),
@@ -68,10 +82,9 @@ if (App::istPost()) {
             'titel'       => App::post('titel'),
             'notiz'       => App::post('notiz'),
             'interne_notiz' => App::post('interne_notiz'),
-            'preis_cent'  => Util::centAus(App::post('preis')),
+            'preis_cent'  => $finanzrecht ? Util::centAus(App::post('preis')) : null,
             'customer_package_id' => App::postInt('customer_package_id'),
-            'bezahlt'     => App::postBool('bezahlt') ? 1 : 0,
-            'ohne_pruefung' => App::postBool('ohne_pruefung'),
+            'bezahlt'     => $finanzrecht && App::postBool('bezahlt') ? 1 : 0,
         ]);
         if ($neueId > 0) {
             /* Bookings::buchen() hat schon nach der Vorgabe geplant. Nur wenn
@@ -86,19 +99,24 @@ if (App::istPost()) {
     }
 
     if ($aktion === 'speichern' && $id > 0) {
-        Tenant::update('bookings', $id, [
-            'titel' => App::post('titel'),
-            'status' => App::post('status'),
-            'notiz' => App::post('notiz'),
-            'interne_notiz' => App::post('interne_notiz'),
-            'bezahlt' => App::postBool('bezahlt') ? 1 : 0,
-            'preis_cent' => Util::centAus(App::post('preis')),
-        ]);
-        /* Der Status kann sich geändert haben: Eine Absage über dieses
-           Feld muss die geplanten Erinnerungen genauso einsammeln wie der
-           Knopf „Absagen". */
-        Erinnerungen::planen($id);
-        App::melden('Termin gespeichert.');
+        $status = App::post('status');
+        if (!isset(Bookings::STATUS[$status]) || $status === 'abgesagt' || $termin['status'] === 'abgesagt') {
+            App::melden('Bitte für eine Absage die eigene Aktion verwenden. Abgesagte Termine bleiben im Verlauf.', 'fehler');
+        } else {
+            DB::transaktion(static function () use ($id, $status, $finanzrecht, $termin) {
+                $werte = [
+                    'titel' => App::post('titel'), 'status' => $status,
+                    'notiz' => App::post('notiz'), 'interne_notiz' => App::post('interne_notiz'),
+                ];
+                if ($finanzrecht && !$termin['customer_package_id'] && !$termin['invoice_id']) {
+                    $werte['bezahlt'] = (int) App::postBool('bezahlt');
+                    $werte['preis_cent'] = Util::centAus(App::post('preis'));
+                }
+                Tenant::updateWhere('bookings', $werte, "id=:i AND status!='abgesagt'", ['i' => $id]);
+                Erinnerungen::planen($id);
+            });
+            App::melden('Termin gespeichert.');
+        }
         App::weiter('/app/buchung.php?id=' . $id);
     }
 
@@ -120,7 +138,7 @@ if (App::istPost()) {
     }
 
     if ($aktion === 'erinnerung_jetzt' && $id > 0) {
-        [$ok, $grund] = Erinnerungen::jetztSenden(App::postInt('erinnerung_id'));
+        [$ok, $grund] = Erinnerungen::jetztSenden(App::postInt('erinnerung_id'), $id);
         App::melden($ok ? 'Erinnerung versendet.' : ($grund ?: 'Der Versand ist nicht gelungen.'),
             $ok ? 'erfolg' : 'fehler');
         App::weiter('/app/buchung.php?id=' . $id);
@@ -129,15 +147,19 @@ if (App::istPost()) {
     if ($aktion === 'umbuchen' && $id > 0) {
         [$ok, $fehler] = Bookings::umbuchen($id,
             Util::zeitpunkt(App::post('neu_datum'), App::post('neu_zeit')),
-            App::postInt('trainer_id'));
+            (Auth::rolle() === 'trainer' ? Auth::id() : App::postInt('trainer_id')));
         App::melden($ok ? 'Termin verschoben. Der Kunde wurde nicht automatisch informiert.'
                         : $fehler, $ok ? 'erfolg' : 'fehler');
         App::weiter('/app/buchung.php?id=' . $id);
     }
 
     if ($aktion === 'absagen' && $id > 0) {
-        Bookings::absagen($id, App::post('grund'), App::postBool('einheit_zurueck'));
-        App::melden('Termin abgesagt.');
+        try {
+            Bookings::absagen($id, App::post('grund'), App::postBool('einheit_zurueck'));
+            App::melden('Termin abgesagt.');
+        } catch (DomainException $e) {
+            App::melden($e->getMessage(), 'fehler');
+        }
         App::weiter('/app/buchung.php?id=' . $id);
     }
 
@@ -153,6 +175,10 @@ if (App::istPost()) {
     }
 
     if ($aktion === 'loeschen' && $id > 0) {
+        if ($termin['customer_package_id'] || $termin['invoice_id'] || Tenant::count('training_tasks', 'booking_id=:b', ['b'=>$id])) {
+            App::melden('Dieser Termin bleibt für die Abrechnung erhalten. Bitte bei Bedarf absagen.', 'fehler');
+            App::weiter('/app/buchung.php?id=' . $id);
+        }
         Tenant::delete('bookings', $id);
         Audit::schreiben('geloescht', 'booking', $id);
         App::melden('Termin gelöscht.');
@@ -182,15 +208,19 @@ if ($istNeu) {
      * kaputt. Gesucht wird darum der naechste Tag, an dem wirklich etwas
      * frei ist; gefunden sich in zwei Wochen keiner, bleibt es bei heute.
      */
+    $ortId = (int) ($service['location_id'] ?? 0) ?: App::getInt('ort');
+    $trainer = Terminplan::team($service ?? [], 0, $ortId);
+    $trainerId = Auth::rolle() === 'trainer' ? Auth::id() : App::getInt('trainer');
+    if (!isset($trainer[$trainerId]) && Auth::rolle() !== 'trainer') $trainerId = 0;
     $zeitVorgabe = App::get('zeit');
     $gewuenscht  = App::get('datum');
     $datum      = $gewuenscht !== '' ? $gewuenscht : Util::heute();
-    $frei       = $serviceId > 0 ? Bookings::freieZeiten($serviceId, $datum) : [];
+    $frei       = $serviceId > 0 ? Bookings::freieZeiten($serviceId, $datum, $trainerId, 15, $ortId, false) : [];
 
     if ($gewuenscht === '' && $frei === [] && $serviceId > 0) {
         for ($i = 1; $i <= 14; $i++) {
             $probe = date('Y-m-d', strtotime('+' . $i . ' days'));
-            $treffer = Bookings::freieZeiten($serviceId, $probe);
+            $treffer = Bookings::freieZeiten($serviceId, $probe, $trainerId, 15, $ortId, false);
             if ($treffer !== []) {
                 $datum = $probe;
                 $frei  = $treffer;
@@ -198,7 +228,7 @@ if ($istNeu) {
             }
         }
     }
-    $pakete    = $kundeId > 0 ? Commerce::offenePakete($kundeId) : [];
+    $pakete    = $kundeId > 0 ? Commerce::offenePakete($kundeId, $serviceId, $datum . ' 00:00:00') : [];
 
     $titel = 'Termin anlegen';
     $unter = 'Leistung und Tag wählen – die freien Zeiten rechnet das System aus deinen Arbeitszeiten.';
@@ -231,6 +261,8 @@ if ($istNeu) {
       u.searchParams.set('id', 'neu');
       u.searchParams.set('leistung', f.service_id.value);
       u.searchParams.set('datum', f.datum.value);
+      if (f.trainer_id) u.searchParams.set('trainer', f.trainer_id.value);
+      if (f.location_id) u.searchParams.set('ort', f.location_id.value);
       if (f.customer_id && f.customer_id.value !== '0') {
         u.searchParams.set('kunde', f.customer_id.value);
       }
@@ -263,8 +295,7 @@ if ($istNeu) {
               <select id="service_id" name="service_id" onchange="terminNeuLaden(this.form, this)">
                 <?php foreach ($leistungen as $s): ?>
                   <option value="<?= (int) $s['id'] ?>"<?= $serviceId === (int) $s['id'] ? ' selected' : '' ?>>
-                    <?= Util::h((string) $s['name']) ?> · <?= (int) $s['dauer_min'] ?> Min ·
-                    <?= Util::h(Util::geldKurz((int) $s['preis_cent'])) ?></option>
+                    <?= Util::h((string) $s['name']) ?> · <?= (int) $s['dauer_min'] ?> Min<?= $finanzrecht ? ' · ' . Util::h(Util::geldKurz((int) $s['preis_cent'])) : '' ?></option>
                 <?php endforeach; ?>
               </select>
             </div>
@@ -366,8 +397,7 @@ if ($istNeu) {
                 <?php foreach ($pakete as $pk): ?>
                   <option value="<?= (int) $pk['id'] ?>">
                     <?= Util::h((string) $pk['name']) ?> ·
-                    <?= (int) $pk['einheiten_gesamt'] - (int) $pk['einheiten_genutzt'] ?> von
-                    <?= (int) $pk['einheiten_gesamt'] ?> frei</option>
+                    1 Einheit einsetzen · danach <?= (int) $pk['einheiten_gesamt'] - (int) $pk['einheiten_genutzt'] - 1 ?> übrig</option>
                 <?php endforeach; ?>
               </select>
             </div>
@@ -404,12 +434,13 @@ if ($istNeu) {
             <label class="feld__label" for="titel">Titel</label>
             <input class="eingabe" id="titel" name="titel" value="<?= Util::attr((string) ($service['name'] ?? '')) ?>">
           </div>
-          <?php if (count($trainer) > 1): ?>
+          <?php if (Auth::rolle() !== 'trainer'): ?>
           <div class="feld">
             <label class="feld__label" for="trainer_id">Trainer</label>
-            <select id="trainer_id" name="trainer_id">
+            <select id="trainer_id" name="trainer_id" onchange="terminNeuLaden(this.form, this)">
+              <option value="0">Alle verfügbaren Trainer</option>
               <?php foreach ($trainer as $t): ?>
-                <option value="<?= (int) $t['id'] ?>"<?= (int) $t['id'] === Auth::id() ? ' selected' : '' ?>>
+                <option value="<?= (int) $t['id'] ?>"<?= (int) $t['id'] === $trainerId ? ' selected' : '' ?>>
                   <?= Util::h((string) $t['name']) ?></option>
               <?php endforeach; ?>
             </select>
@@ -420,14 +451,16 @@ if ($istNeu) {
           <?php if (count($orte) > 1): ?>
           <div class="feld">
             <label class="feld__label" for="location_id">Standort</label>
-            <select id="location_id" name="location_id">
-              <?php foreach ($orte as $o): ?>
-                <option value="<?= (int) $o['id'] ?>"<?= (int) ($service['location_id'] ?? 0) === (int) $o['id'] ? ' selected' : '' ?>>
+            <select id="location_id" name="location_id" onchange="terminNeuLaden(this.form, this)">
+              <?php if (empty($service['location_id'])): ?><option value="0">Passender Standort</option><?php endif; ?>
+              <?php foreach ($orte as $o): if (!empty($service['location_id']) && $ortId !== (int) $o['id']) continue; ?>
+                <option value="<?= (int) $o['id'] ?>"<?= $ortId === (int) $o['id'] ? ' selected' : '' ?>>
                   <?= Util::h((string) $o['name']) ?></option>
               <?php endforeach; ?>
             </select>
           </div>
           <?php endif; ?>
+          <?php if ($finanzrecht): ?>
           <div class="feld">
             <label class="feld__label" for="preis">Preis</label>
             <div class="eingabe-gruppe">
@@ -440,11 +473,7 @@ if ($istNeu) {
             <input type="checkbox" name="bezahlt" value="1">
             <span class="haken__text">Bereits bezahlt</span>
           </label>
-          <label class="haken mt-3">
-            <input type="checkbox" name="ohne_pruefung" value="1">
-            <span class="haken__text">Überschneidung erlauben
-              <span class="haken__hinweis">Für Gruppentermine oder wenn zwei Dinge parallel laufen.</span></span>
-          </label>
+          <?php endif; ?>
         </div>
       </div>
 
@@ -525,7 +554,7 @@ if (Auth::darf('bookings.write') && (string) $termin['status'] !== 'abgesagt') {
  * Stelle wirklich hat: "Habe ich das schon abgerechnet?"
  */
 $aufRechnung = (int) ($termin['invoice_id'] ?? 0);
-if ($aufRechnung > 0) {
+if ($finanzrecht && $aufRechnung > 0) {
     $rechnung = Tenant::find('invoices', $aufRechnung);
     if ($rechnung) {
         $aktionen .= '<a class="btn" href="' . Util::attr(App::url('/app/rechnung.php?id=' . $aufRechnung)) . '">'
@@ -570,7 +599,7 @@ require __DIR__ . '/partials/kopf.php';
           <div class="feld">
             <label class="feld__label" for="status">Status</label>
             <select id="status" name="status" <?= Auth::darf('bookings.write') ? '' : 'disabled' ?>>
-              <?php foreach (Bookings::STATUS as $k => [$name, $farbe]): ?>
+              <?php foreach (Bookings::STATUS as $k => [$name, $farbe]): if (($k === 'abgesagt') !== ($termin['status'] === 'abgesagt')) continue; ?>
                 <option value="<?= $k ?>"<?= (string) $termin['status'] === $k ? ' selected' : '' ?>>
                   <?= Util::h($name) ?></option>
               <?php endforeach; ?>
@@ -588,6 +617,7 @@ require __DIR__ . '/partials/kopf.php';
                     placeholder="Was lief gut, woran wird als Nächstes gearbeitet?"
                     <?= Auth::darf('bookings.write') ? '' : 'disabled' ?>><?= Util::h((string) $termin['interne_notiz']) ?></textarea>
         </div>
+        <?php if ($finanzrecht && !$termin['customer_package_id'] && !$termin['invoice_id']): ?>
         <div class="feld-reihe feld-reihe--2">
           <div class="feld">
             <label class="feld__label" for="preis">Preis</label>
@@ -606,6 +636,7 @@ require __DIR__ . '/partials/kopf.php';
             </label>
           </div>
         </div>
+        <?php endif; ?>
       </div>
       <?php if (Auth::darf('bookings.write')): ?>
       <div class="karte__fuss">
@@ -616,6 +647,8 @@ require __DIR__ . '/partials/kopf.php';
     </form>
 
 
+    <?php if ($termin['customer_id'] && $termin['status'] !== 'abgesagt' && Auth::darf('modul.training')
+              && Auth::darf('training.write') && Auth::darf('bookings.write')) require __DIR__ . '/partials/uebung.php'; ?>
     <?php
       $erinnerungen = Erinnerungen::fuerTermin($id);
       $regelnTermin = Erinnerungen::regeln($termin);
@@ -744,8 +777,8 @@ require __DIR__ . '/partials/kopf.php';
               <?= person(Customers::nameVonId((int) $tn['customer_id']),
                     ['url' => '/app/kunde.php?id=' . (int) $tn['customer_id']]) ?>
               <div class="fueller"></div>
-              <?= pille((int) $tn['bezahlt'] === 1 ? 'bezahlt' : 'offen',
-                    (int) $tn['bezahlt'] === 1 ? 'erfolg' : 'warnung') ?>
+              <?php if ($finanzrecht): ?><?= pille((int) $tn['bezahlt'] === 1 ? 'bezahlt' : 'offen',
+                    (int) $tn['bezahlt'] === 1 ? 'erfolg' : 'warnung') ?><?php endif; ?>
             </div>
           <?php endforeach; ?>
         </div>
@@ -809,7 +842,7 @@ require __DIR__ . '/partials/kopf.php';
       </div>
     </div>
 
-    <?php if (Auth::darf('bookings.write')): ?>
+    <?php if (Auth::darf('bookings.write') && !$termin['customer_package_id'] && !$termin['invoice_id']): ?>
     <form method="post" data-bestaetigen="Diesen Termin endgültig löschen? Eine Absage bleibt in der Historie – Löschen nicht.">
       <?= Auth::csrfFeld() ?>
       <input type="hidden" name="aktion" value="loeschen">

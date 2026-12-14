@@ -50,7 +50,7 @@ if ($token !== '' && Kundenlogin::mitToken($token)) {
 }
 
 /* 2. Anmeldung mit E-Mail und Passwort */
-$fehler = '';
+$fehler = $token !== '' ? 'Dieser Zugangslink ist abgelaufen oder ungültig. Melde dich mit deinem Passwort an oder bitte deine Golfschule um einen neuen Link.' : '';
 if (!Kundenlogin::angemeldet() && App::istPost() && App::aktion() === 'anmelden') {
     /* Auch die Anmeldung selbst: Sonst meldet eine fremde Seite den
        Besucher unbemerkt im Konto des Angreifers an. */
@@ -141,6 +141,27 @@ if (App::istPost()) {
 
     $aktion = App::aktion();
 
+    if ($aktion === 'ergebnis') {
+        try {
+            Trainingsaufgabe::ergebnis((int) $kunde['id'], App::postInt('aufgabe'), App::post('treffer'),
+                App::post('versuche'), App::post('meter'), App::post('kennung'));
+            App::melden('Ergebnis gespeichert.');
+        } catch (DomainException $e) {
+            App::melden($e->getMessage(), 'fehler');
+        }
+        App::weiter('/portal/?ansicht=training#uebung-' . App::postInt('aufgabe'));
+    }
+
+    if ($aktion === 'kurswunsch') {
+        try {
+            $ja = App::postBool('wunsch');
+            Kurskontakt::wunsch(App::postInt('anmeldung_id'), (int) $kunde['id'], $ja, 'portal');
+            App::melden($ja ? 'Terminwunsch erfasst.' : 'Terminwunsch zurückgenommen.');
+        } catch (DomainException $e) {
+            App::melden($e->getMessage(), 'fehler');
+        }
+        App::weiter('/portal/');
+    }
     if ($aktion === 'absagen') {
         $b = Tenant::find('bookings', App::postInt('id'));
         $frist = (int) Tenant::einstellung('stornofrist_stunden', 24);
@@ -150,8 +171,13 @@ if (App::istPost()) {
             App::melden('Die Absagefrist von ' . $frist . ' Stunden ist vorbei. '
                       . 'Ruf bitte kurz an – oft findet sich trotzdem eine Lösung.', 'fehler');
         } else {
-            Bookings::absagen((int) $b['id'], 'Vom Kunden über das Portal abgesagt');
-            App::melden('Termin abgesagt. Dein Trainer wurde benachrichtigt.');
+            try {
+                $ok = Bookings::absagen((int) $b['id'], 'Vom Kunden über das Portal abgesagt', true, (int) $kunde['id']);
+                App::melden($ok ? 'Termin abgesagt.' . ($b['customer_package_id'] ? ' Eine Einheit wurde zurückgegeben.' : '')
+                    : 'Dieser Termin kann nicht mehr abgesagt werden.', $ok ? 'erfolg' : 'fehler');
+            } catch (DomainException $e) {
+                App::melden($e->getMessage(), 'fehler');
+            }
         }
         App::weiter('/portal/?ansicht=termine');
     }
@@ -191,7 +217,7 @@ if (App::istPost()) {
          * arbeitet - und die Kollisionspruefung liefe ins Leere.
          */
         $passt = false;
-        foreach (Bookings::freieZeiten($serviceId, substr($start, 0, 10), 0,
+        foreach (Bookings::freieZeiten($serviceId, substr($start, 0, 10), $trainerId,
                      (int) $service['dauer_min'] >= 60 ? 30 : 15) as $z) {
             if ((string) $z['start'] === $start) {
                 $passt     = true;
@@ -204,15 +230,8 @@ if (App::istPost()) {
             App::weiter($zurueck);
         }
 
-        /* Ein offenes Paket wird zuerst verbraucht - der Kunde hat es
-           bezahlt. Welches es trifft, stand vor dem Buchen auf der
-           Bestaetigungsseite; ueberraschen soll es niemanden. */
-        $paketId = 0;
-        foreach (Commerce::offenePakete((int) $kunde['id']) as $p) {
-            $paketId = (int) $p['id'];
-            break;
-        }
-
+        // Nur das tatsächlich bestätigte Paket verwenden. Kein stiller Wechsel auf Einzelzahlung.
+        $paketId = App::postInt('customer_package_id');
         [$id, $meldung] = Bookings::buchen([
             'service_id'  => $serviceId,
             'customer_id' => (int) $kunde['id'],
@@ -361,6 +380,19 @@ $kundeId = (int) $kunde['id'];
 $akte    = Customers::akte($kundeId);
 $zahlen  = Customers::kennzahlen($kundeId);
 $naechster = $akte['kommend'][0] ?? null;
+$trainingAn = Tenant::modul('training');
+$aufgaben = $trainingAn ? Tenant::all('training_tasks', 'customer_id=:k AND freigabe_utc IS NOT NULL',
+    ['k' => $kundeId], 'freigabe_utc DESC, id DESC') : [];
+if (!$trainingAn) $akte['plaene'] = [];
+if (!Tenant::modul('courses')) $akte['kurse'] = [];
+$akte['analysen'] = Tenant::modul('video') ? DB::all("SELECT a.titel,a.video_id,a.erstellt,a.pro_analyse,a.empfehlungen
+    FROM video_analyses a JOIN videos v ON a.video_id=v.id AND a.workspace_id=v.workspace_id AND a.customer_id=v.customer_id
+    WHERE a.workspace_id=:w AND a.customer_id=:k AND a.status='freigegeben' AND a.freigegeben IS NOT NULL
+    ORDER BY a.id DESC", ['w'=>Tenant::id(),'k'=>$kundeId]) : [];
+$trainingSichtbar = $trainingAn || Tenant::modul('video') || Tenant::modul('courses');
+if ((!$trainingSichtbar && $ansicht === 'training') || (!$trainingAn && $ansicht === 'fortschritt')) $ansicht = 'start';
+$offenePakete = Commerce::offenePakete($kundeId);
+$zahlen['einheiten'] = array_sum(array_map(static fn($p) => $p['einheiten_gesamt'] - $p['einheiten_genutzt'], $offenePakete));
 
 /*
  * Die Golfreisen des Kunden – nur über die Kundennummer, nicht über die
@@ -400,48 +432,9 @@ require __DIR__ . '/partials/kopf.php';
 
 /* ============================================================ Start === */
 if ($ansicht === 'start'):
+    require __DIR__ . '/partials/start.php';
+    if (Events::verfuegbar()) require __DIR__ . '/partials/folgetermine.php';
 ?>
-  <?php if ($naechster !== null): ?>
-    <div class="naechster">
-      <div class="naechster__label">Dein nächster Termin</div>
-      <div class="naechster__tag"><?= Util::h(Util::datumLang((string) $naechster['start'])) ?></div>
-      <div class="naechster__zeit">
-        <?= Util::h(Util::uhrzeit((string) $naechster['start'])) ?>–<?= Util::h(Util::uhrzeit((string) $naechster['ende'])) ?> Uhr
-        · <?= Util::h(Util::relativ((string) $naechster['start'])) ?>
-      </div>
-      <div class="naechster__was">
-        <strong><?= Util::h((string) $naechster['titel']) ?></strong>
-        <?php $ort = Tenant::find('locations', (int) $naechster['location_id']); ?>
-        <?php if ($ort !== null): ?>
-          <div class="naechster__reihe"><?= Icon::svg('pin', 14) ?>
-            <span><?= Util::h((string) $ort['name']) ?><?= (string) $ort['notiz'] !== ''
-                  ? ' · ' . Util::h((string) $ort['notiz']) : '' ?></span></div>
-        <?php endif; ?>
-        <div class="naechster__reihe"><?= Icon::svg('user', 14) ?>
-          <span>mit <?= Util::h(Auth::trainerName((int) $naechster['trainer_id'])) ?></span></div>
-      </div>
-      <div class="naechster__knoepfe">
-        <a class="btn btn--klein" href="<?= Util::attr(App::url('/portal/?ansicht=termine')) ?>">
-          Alle Termine</a>
-        <a class="btn btn--klein" href="<?= Util::attr(App::url('/portal/?ansicht=buchen')) ?>">
-          Weiteren Termin buchen</a>
-      </div>
-    </div>
-  <?php else: ?>
-    <div class="karte mb-5"><div class="karte__koerper mitte">
-      <div class="leerzustand__symbol" style="margin:0 auto 12px"><?= Icon::svg('calendar', 24) ?></div>
-      <h3 class="mb-2">Kein Termin geplant</h3>
-      <p class="gedimmt klein mb-4">Such dir eine freie Zeit aus – oder schreib deinem
-        Trainer kurz, wann es dir passt.</p>
-      <div class="reihe reihe--umbruch" style="justify-content:center">
-        <a class="btn btn--primaer" href="<?= Util::attr(App::url('/portal/?ansicht=buchen')) ?>">
-          <?= Icon::svg('calendar', 15) ?> Termin buchen</a>
-        <a class="btn btn--rand" href="<?= Util::attr(App::url('/portal/?ansicht=nachrichten')) ?>">
-          <?= Icon::svg('message', 15) ?> Nachricht schreiben</a>
-      </div>
-    </div></div>
-  <?php endif; ?>
-
   <?php if ($meineReisen['kommend'] !== []):
     $nr = $meineReisen['kommend'][0];
     $nrBild = Reiseseite::bildUrl((string) $nr['reise']['bild']);
@@ -467,6 +460,7 @@ if ($ansicht === 'start'):
       <span class="pt-kachel__symbol"><?= Icon::svg('ticket', 17) ?></span>
       <span class="pt-kachel__wert"><?= (int) $zahlen['einheiten'] ?></span>
       <span class="pt-kachel__label">Offene Einheiten</span></a>
+    <?php if ($trainingAn): ?>
     <a class="pt-kachel" href="<?= Util::attr(App::url('/portal/?ansicht=fortschritt')) ?>">
       <span class="pt-kachel__symbol"><?= Icon::svg('trend-up', 17) ?></span>
       <span class="pt-kachel__wert"><?= Util::h(Util::hcp((string) $kunde['hcp'])) ?></span>
@@ -475,6 +469,7 @@ if ($ansicht === 'start'):
       <span class="pt-kachel__symbol"><?= Icon::svg('training', 17) ?></span>
       <span class="pt-kachel__wert"><?= count($akte['plaene']) ?></span>
       <span class="pt-kachel__label">Trainingspläne</span></a>
+    <?php endif; ?>
   </div>
 
   <?php if ((string) $kunde['ziele'] !== ''): ?>
@@ -595,7 +590,7 @@ elseif ($ansicht === 'buchen'):
         }
     }
 
-    $paket = Commerce::offenePakete((int) $kunde['id'])[0] ?? null;
+    $paket = Commerce::offenePakete((int) $kunde['id'], $serviceId, $gewaehlt)[0] ?? null;
     $ort   = Tenant::find('locations', (int) $service['location_id']);
     $frist = (int) Tenant::einstellung('stornofrist_stunden', 24);
 
@@ -628,6 +623,8 @@ elseif ($ansicht === 'buchen'):
     <input type="hidden" name="aktion" value="buchen">
     <input type="hidden" name="service_id" value="<?= $serviceId ?>">
     <input type="hidden" name="start" value="<?= Util::attr($gewaehlt) ?>">
+    <input type="hidden" name="customer_package_id" value="<?= (int) ($paket['id'] ?? 0) ?>">
+    <input type="hidden" name="trainer_id" value="<?= $trainerId ?>">
     <div class="karte__koerper">
       <div class="feld">
         <label class="feld__label" for="bnotiz">M&ouml;chtest du noch etwas dazusagen?</label>
@@ -825,7 +822,8 @@ elseif ($ansicht === 'termine'):
 /* ========================================================= Training === */
 elseif ($ansicht === 'training'):
 ?>
-  <?php if ($akte['plaene'] === [] && $akte['videos'] === [] && $akte['kurse'] === []): ?>
+  <?php require __DIR__ . '/partials/uebungen.php'; ?>
+  <?php if (!$aufgaben && !$akte['plaene'] && !$akte['analysen'] && !$akte['kurse']): ?>
     <div class="karte"><div class="karte__koerper mitte">
       <div class="leerzustand__symbol" style="margin:0 auto 12px"><?= Icon::svg('training', 24) ?></div>
       <h3 class="mb-2">Noch kein Trainingsplan</h3>
@@ -872,7 +870,7 @@ elseif ($ansicht === 'training'):
   <?php endforeach; ?>
 
   <?php
-  $freigegeben = array_filter($akte['analysen'], static fn ($a) => (int) $a['freigegeben'] === 1);
+  $freigegeben = $akte['analysen'];
   if ($freigegeben !== []): ?>
     <h2 class="mb-3 mt-5" style="font-size:15px">Videoanalysen</h2>
     <?php foreach ($freigegeben as $a):
@@ -1149,7 +1147,7 @@ elseif ($ansicht === 'reisen'):
 /* ======================================================== Unterlagen === */
 elseif ($ansicht === 'unterlagen'):
   $dokumente = array_filter($akte['dokumente'], static fn ($d) => (int) $d['sichtbar_portal'] === 1);
-  $aktivePakete = array_filter($akte['pakete'], static fn ($p) => (string) $p['status'] === 'aktiv');
+  $aktivePakete = $offenePakete;
 ?>
   <?php if ($aktivePakete !== []): ?>
     <h2 class="mb-3" style="font-size:15px">Deine Pakete</h2>

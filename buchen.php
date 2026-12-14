@@ -80,6 +80,7 @@ if (App::istPost() && App::aktion() === 'buchen') {
      * nicht sichtbar.
      */
     if ($angemeldet !== null) {
+        Auth::csrfFordern();
         $vorname  = (string) $angemeldet['vorname'];
         $nachname = (string) $angemeldet['nachname'];
         $email    = strtolower((string) $angemeldet['email']);
@@ -120,17 +121,9 @@ if (App::istPost() && App::aktion() === 'buchen') {
     }
 
     if ($fehler === '') {
-        $kundeId = $angemeldet !== null
-            ? (int) $angemeldet['id']
-            : Oeffentlich::kundeFinden($email, $vorname, $nachname, $telefon);
-
-        /* Ein offenes Paket wird zuerst verbraucht – der Kunde hat es bezahlt. */
-        $paketId = 0;
-        foreach (Commerce::offenePakete($kundeId) as $p) {
-            $paketId = (int) $p['id'];
-            break;
-        }
-
+        // Die E-Mail einer Gastbuchung allein berechtigt nicht zum Verbrauch von Guthaben.
+        $kundeId = (int) ($angemeldet['id'] ?? 0);
+        $paketId = $angemeldet ? App::postInt('customer_package_id') : 0;
         [$id, $meldung] = Bookings::buchen([
             'service_id'  => $serviceId,
             'customer_id' => $kundeId,
@@ -142,11 +135,13 @@ if (App::istPost() && App::aktion() === 'buchen') {
             'notiz'       => $notiz,
             'customer_package_id' => $paketId,
             'quelle'      => 'website',
+            'gast'        => $angemeldet ? null : compact('email', 'vorname', 'nachname', 'telefon'),
         ]);
 
         if ($id === 0) {
             $fehler = $meldung;
         } else {
+            $kundeId = (int) Tenant::find('bookings', $id)['customer_id'];
             /*
              * Protokolliert wird nur, was auch wirklich angekreuzt wurde.
              *
@@ -165,7 +160,7 @@ if (App::istPost() && App::aktion() === 'buchen') {
 
             $kunde = Tenant::find('customers', $kundeId);
             $ort   = Tenant::find('locations', (int) $service['location_id']);
-            Mail::senden($email, 'Dein Termin am ' . Util::datum($start),
+            $uebergeben = Mail::senden($email, 'Dein Termin am ' . Util::datum($start),
                 "Hallo " . $vorname . ",\n\n"
                 . "dein Termin steht:\n\n"
                 . Util::datumLang($start) . ", " . Util::uhrzeit($start) . " Uhr\n"
@@ -189,9 +184,10 @@ if (App::istPost() && App::aktion() === 'buchen') {
                 . Util::h((string) $service['name']) . '</div>'
                 . ($ortZeile !== '' ? '<div class="vorgang__erfolg-ort">' . $ortZeile . '</div>' : '')
                 . '</div>'
-                . '<p class="vorgang__text">Eine Bestätigung ist an <strong>' . Util::h($email)
-                . '</strong> unterwegs. Darin steht auch der Link zu deinem persönlichen Bereich – '
-                . 'dort siehst du alle Termine und kannst absagen oder verschieben.</p>'
+                . ($uebergeben
+                    ? '<p class="vorgang__text">Die Bestätigung mit dem Link zu deinem persönlichen Bereich wurde für <strong>'
+                        . Util::h($email) . '</strong> zum Versand übergeben.</p>'
+                    : '<p class="vorgang__text">Dein Termin ist gespeichert. Der E-Mail-Versand ist nicht bestätigt. Bitte notiere dir die Uhrzeit und wende dich bei Fragen direkt an die Schule.</p>')
                 . ($paketId > 0
                    ? Oeffentlich::meldung('Diese Einheit wurde von deinem Paket abgezogen.', 'info') : '')
                 . '<p class="vorgang__zurueck"><a href="' . Util::attr(Oeffentlich::url('/'))
@@ -426,6 +422,7 @@ else:
         'datum'      => substr($gewaehlt, 0, 10),
         'liste'      => $liste ? '1' : '',
     ]));
+    $paket = $angemeldet ? (Commerce::offenePakete((int) $angemeldet['id'], $serviceId, $gewaehlt)[0] ?? null) : null;
     $inhalt .= '<div class="vorgang__gewaehlt">'
              . '<strong>' . Util::h(Util::datumLang($gewaehlt)) . ', '
              . Util::h(Util::uhrzeit($gewaehlt)) . ' Uhr</strong> · '
@@ -436,6 +433,10 @@ else:
                     (string) (Tenant::workspace()['slug'] ?? ''),
                     $serviceId, $gewaehlt, $trainerId, $anmeldefehler) : '')
              . '<form method="post" class="vorgang__form">'
+             . ($angemeldet ? Auth::csrfFeld() : '')
+             . ($paket ? '<p>Eine Einheit aus „' . Util::h($paket['name']) . '“ einsetzen · danach '
+                . ($paket['einheiten_gesamt'] - $paket['einheiten_genutzt'] - 1) . ' übrig</p>'
+                . '<input type="hidden" name="customer_package_id" value="' . (int) $paket['id'] . '">' : '')
              . '<input type="hidden" name="aktion" value="buchen">'
              . '<input type="hidden" name="w" value="' . Util::attr((string) (Tenant::workspace()['slug'] ?? '')) . '">'
              . '<input type="hidden" name="service_id" value="' . $serviceId . '">'

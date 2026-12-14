@@ -253,10 +253,9 @@ require __DIR__ . '/partials/kopf.php';
       <div class="hinweis hinweis--warnung">
         <?= Icon::svg('alert', 17) ?>
         <div class="hinweis__text">
-          <span class="hinweis__titel">Zahlungen laufen im Testmodus</span>
-          Bestellungen werden angelegt und als bezahlt verbucht, aber es fließt kein Geld.
-          Für echte Zahlungen den Stripe-Schlüssel in der <code>config.php</code> hinterlegen.
-        </div>
+          <span class="hinweis__titel">Keine Onlinezahlung eingerichtet</span>
+      Bestellungen bleiben bis zum bestätigten Zahlungseingang offen. Nur in der Demo wird die Zahlung simuliert.
+    </div>
       </div>
     <?php endif; ?>
   </div>

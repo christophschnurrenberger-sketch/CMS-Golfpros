@@ -138,45 +138,36 @@ $meldungen = App::meldungen();
 var d=t==='dunkel'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);
 document.documentElement.setAttribute('data-theme',d?'dunkel':'hell');}catch(e){}})();</script>
 <style>
-.anmeldung { min-height:100dvh; display:grid; grid-template-columns: 1fr 1fr; }
-.anmeldung__form { display:grid; place-items:center; padding:var(--r6); }
+.anmeldung { min-height:100dvh; display:grid; grid-template-columns: minmax(410px,46%) 1fr; }
+.anmeldung__form { display:grid; place-items:center; padding:clamp(22px,6vw,80px); }
 .anmeldung__karte { width:100%; max-width:384px; }
-/*
- * Kein Verlauf, kein Lichtschein. Die Bühne ist eine Fläche in Pine, auf
- * der zwei Bahnen liegen – dieselbe Geste wie im Zeichen. Alles andere
- * wäre Dekoration, und das Markenhandbuch verbietet sie ausdrücklich.
- */
-.anmeldung__marke { display:flex; align-items:center; gap:10px; margin-bottom:var(--r8); }
-.anmeldung__zeichen { color:var(--marke); display:grid; place-items:center; }
-.anmeldung__buehne {
-  background:var(--pine);
-  color:#f6f5f0; padding:var(--r9); display:flex; flex-direction:column; justify-content:space-between;
-  position:relative; overflow:hidden;
+.anmeldung__karte :is(.eingabe,.btn) { border-radius:11px; min-height:46px; }
+.anmeldung__karte h1 { font-size:clamp(30px,3vw,40px); letter-spacing:-.04em; }
+.anmeldung__marke { display:flex; align-items:center; gap:9px; margin-bottom:clamp(40px,7vh,84px); font-size:25px; letter-spacing:-1px; }
+.anmeldung__marke svg { color:var(--marke); }
+.anmeldung__marke span { color:var(--marke); font:500 11px var(--mono); letter-spacing:1px; border:1px solid currentColor; padding:2px 6px; border-radius:5px; }
+.anmeldung__buehne { display:flex; flex-direction:column; justify-content:space-between; margin:18px 18px 18px 0;
+  background:#0b3028; border-radius:24px; color:white; overflow:hidden; }
+.anmeldung__buehne>div { padding:clamp(36px,5vw,90px); }
+.anmeldung__buehne small { font:500 12px var(--mono); color:#d5ee8c; letter-spacing:.12em; }
+.anmeldung__buehne p { font-size:clamp(42px,4.4vw,86px); font-weight:650; line-height:1.04; letter-spacing:-.05em; margin:5vh 0 0; }
+.anmeldung__buehne strong { color:var(--signal); }
+.anmeldung__buehne img { width:100%; height:45vh; min-height:300px; object-fit:cover; object-position:right; }
+@media (max-width: 900px) {
+  .anmeldung { grid-template-columns:1fr; grid-template-rows:minmax(108px,21dvh) 1fr; }
+  .anmeldung__form { align-items:start; padding-top:34px; }
+  .anmeldung__marke { margin-bottom:30px; }
+  .anmeldung__buehne { grid-row:1; margin:0; border-radius:0; }
+  .anmeldung__buehne>div { display:none; }
+  .anmeldung__buehne img { height:100%; min-height:0; }
 }
-.anmeldung__bahnen { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
-.anmeldung__spruch { font-size:34px; font-weight:700; letter-spacing:-.035em; line-height:1.14; max-width:14em; position:relative; }
-.anmeldung__spruch em { font-style:normal; color:var(--signal); }
-.anmeldung__liste { list-style:none; padding:0; margin:var(--r6) 0 0; display:grid; gap:12px; max-width:26em; position:relative; }
-.anmeldung__liste li { display:flex; gap:11px; align-items:flex-start; font-size:14.5px; color:#a8b5ae; line-height:1.55; }
-.anmeldung__liste .ico { margin-top:2px; color:var(--signal); }
-.anmeldung__fuss { font-family:var(--mono); font-size:11.5px; color:#7d9c8c; position:relative; }
-.anmeldung__oben { position:relative; display:flex; align-items:center; gap:11px; color:var(--signal); }
-.anmeldung__oben b { font-size:19px; font-weight:700; letter-spacing:-.035em; color:#f6f5f0; }
-@media (max-width: 900px) { .anmeldung { grid-template-columns:1fr; } .anmeldung__buehne { display:none; } }
 </style>
 </head>
 <body>
 <div class="anmeldung">
   <div class="anmeldung__form">
     <div class="anmeldung__karte">
-      <div class="anmeldung__marke">
-        <span class="anmeldung__zeichen"><?= Marke::zeichen(32) ?></span>
-        <div>
-          <div style="font-weight:700;letter-spacing:-.035em;font-size:19px"><?= Marke::NAME ?></div>
-          <div class="klein gedimmt" style="margin-top:-2px"><?= Util::h(Marke::CLAIM_DE) ?></div>
-        </div>
-      </div>
-
+      <div class="anmeldung__marke"><?= Marke::zeichen(31) ?><b><?= Marke::NAME ?></b><span>PRO</span></div>
       <h1 style="margin-bottom:6px">Anmelden</h1>
       <p class="gedimmt mb-5">Weiter zu deinem Arbeitsbereich.</p>
 
@@ -217,7 +208,7 @@ document.documentElement.setAttribute('data-theme',d?'dunkel':'hell');}catch(e){
             <?= Icon::svg('play', 15) ?> Demo ansehen
           </button>
           <p class="klein gedimmt mitte mt-2" style="margin-bottom:0">
-            Vollständig eingerichtete Akademie mit echten Daten – ohne Anmeldung.
+            Erkunde die Akademie mit Beispieldaten ohne Anmeldung.
           </p>
         </form>
       <?php else: ?>
@@ -241,31 +232,10 @@ document.documentElement.setAttribute('data-theme',d?'dunkel':'hell');}catch(e){
   </div>
 
   <div class="anmeldung__buehne">
-    <?php /* Zwei Bahnen, angeschnitten, sehr schwach – die Geste des Zeichens. */ ?>
-    <svg class="anmeldung__bahnen" viewBox="0 0 720 900" fill="none" aria-hidden="true" preserveAspectRatio="xMidYMid slice">
-      <path d="M-40 840C120 760 320 600 520 380C600 292 660 214 720 140" stroke="#164537" stroke-width="1.5"/>
-      <path d="M-40 940C140 850 360 676 570 444C650 356 700 280 760 210" stroke="#164537" stroke-width="1.5"/>
-      <circle cx="520" cy="380" r="4.5" fill="#c3e35c"/>
-    </svg>
-    <div class="anmeldung__oben">
-      <?= Marke::zeichen(26) ?><b><?= Marke::NAME ?></b>
+    <div><small>TEEPILOT &nbsp; / &nbsp; 2.0</small>
+      <p>Dein Tag auf<br>dem Platz.<br><strong>Alles im Blick.</strong></p>
     </div>
-    <div style="position:relative">
-      <div class="anmeldung__spruch">Deine Website, deine Kunden, <em>dein ganzes Golf-Business.</em></div>
-      <ul class="anmeldung__liste">
-        <li><?= Icon::svg('check', 17) ?><span>Website und Online-Buchung, die zusammenarbeiten –
-            der Termin landet direkt im Kalender.</span></li>
-        <li><?= Icon::svg('check', 17) ?><span>Kundenakte mit Handicap, Trainingshistorie, Videos,
-            Paketen und Zahlungen an einem Ort.</span></li>
-        <li><?= Icon::svg('check', 17) ?><span>Rechnungen, Pakete und Gutscheine ohne zweite
-            Software und ohne Tabellenkalkulation.</span></li>
-        <li><?= Icon::svg('check', 17) ?><span>Empfehlungen aus deinen eigenen Zahlen: wen du
-            heute anrufen solltest und warum.</span></li>
-      </ul>
-    </div>
-    <div class="anmeldung__fuss">
-      <?= Marke::NAME ?> <?= Util::h(GP_VERSION) ?> · Gebaut für Golf Professionals, Coaches und Academies.
-    </div>
+    <img src="<?= Util::attr(App::asset('assets/golf/morgen.svg')) ?>" alt="">
   </div>
 </div>
 <script src="<?= Util::attr(App::asset('assets/js/app.js')) ?>"></script>

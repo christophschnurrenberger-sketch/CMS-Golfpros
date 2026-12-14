@@ -13,6 +13,7 @@ require __DIR__ . '/../lib/bootstrap.php';
 require __DIR__ . '/partials/helfer.php';
 
 Auth::fordern('modul.video');
+Auth::fordern('video.view');
 
 $videoId   = App::getInt('video');
 $analyseId = App::getInt('analyse');
@@ -22,7 +23,7 @@ $analyse   = $analyseId > 0 ? Tenant::find('video_analyses', $analyseId) : null;
 if ($analyse && !$video) {
     $video = Tenant::find('videos', (int) $analyse['video_id']);
 }
-if (!$video) {
+if (!$video || ($analyse && $analyse['video_id'] != $video['id'])) {
     App::melden('Dieses Video wurde nicht gefunden.', 'fehler');
     App::weiter('/app/videos.php');
 }
@@ -44,7 +45,7 @@ if (App::istPost()) {
             'pro_analyse' => App::postRoh('pro_analyse'),
             'empfehlungen' => App::post('empfehlungen'),
             'ai_bestaetigt' => App::postBool('ai_bestaetigt') ? 1 : 0,
-            'status' => App::post('status', 'entwurf'),
+            'privat' => App::postRoh('privat'),
         ];
         if ($analyse === null) {
             $daten['ai_analyse'] = Util::json(Videos::pruefpunkte((string) $video['ansicht']));
@@ -55,8 +56,13 @@ if (App::istPost()) {
     }
 
     if ($aktion === 'freigeben' && $analyse) {
-        Videos::freigeben((int) $analyse['id']);
-        App::melden('Analyse freigegeben. Der Kunde hat eine E-Mail bekommen.');
+        $ok = Videos::freigeben((int) $analyse['id']);
+        App::melden($ok ? 'Analyse im Spielerbereich freigegeben.' : 'Bitte Zuordnung und Freigabe prüfen.', $ok ? 'erfolg' : 'fehler');
+        App::weiter('/app/videoanalyse.php?analyse=' . (int) $analyse['id']);
+    }
+    if ($aktion === 'widerrufen' && $analyse) {
+        Videos::widerrufen((int) $analyse['id']);
+        App::melden('Freigabe zurückgenommen.');
         App::weiter('/app/videoanalyse.php?analyse=' . (int) $analyse['id']);
     }
 }
@@ -79,7 +85,11 @@ if ($analyse && (string) $analyse['status'] !== 'freigegeben' && Auth::darf('vid
                . '<input type="hidden" name="aktion" value="freigeben">'
                . '<button class="btn btn--primaer" type="submit">' . Icon::svg('send', 15)
                . ' Für den Kunden freigeben</button></form>';
-} elseif ($analyse) {
+} elseif ($analyse && $analyse['status'] === 'freigegeben') {
+    if (Auth::darf('video.write')) {
+        $aktionen .= '<form method="post">' . Auth::csrfFeld()
+            . '<button class="btn" name="aktion" value="widerrufen">Freigabe zurücknehmen</button></form>';
+    }
     $aktionen .= '<span class="pille pille--erfolg pille--gross">' . Icon::svg('check', 13)
                . ' Freigegeben ' . Util::h(Util::datum((string) $analyse['freigegeben'])) . '</span>';
 }
@@ -188,18 +198,14 @@ require __DIR__ . '/partials/kopf.php';
                  placeholder="Rhythmus mit Füßen zusammen, Divot nach dem Ball">
         </div>
         <div class="feld">
-          <label class="feld__label" for="status">Status</label>
-          <select id="status" name="status">
-            <option value="entwurf"<?= (string) ($analyse['status'] ?? 'entwurf') === 'entwurf' ? ' selected' : '' ?>>
-              Entwurf – der Kunde sieht nichts</option>
-            <option value="freigegeben"<?= (string) ($analyse['status'] ?? '') === 'freigegeben' ? ' selected' : '' ?>>
-              Freigegeben</option>
-          </select>
+          <label class="feld__label" for="privat">Private Trainernotiz</label>
+          <textarea class="eingabe" id="privat" name="privat" rows="3"><?= Util::h((string) ($analyse['privat'] ?? '')) ?></textarea>
+          <div class="feld__hinweis">Diese Notiz bleibt intern. Speichern legt einen Entwurf an und beendet eine bestehende Freigabe.</div>
         </div>
       </div>
       <?php if (Auth::darf('video.write')): ?>
         <div class="karte__fuss"><div class="fueller"></div>
-          <button class="btn btn--primaer" type="submit"><?= Icon::svg('save', 15) ?> Analyse speichern</button></div>
+          <button class="btn btn--primaer" type="submit"><?= Icon::svg('save', 15) ?> Als Entwurf speichern</button></div>
       <?php endif; ?>
     </div>
 

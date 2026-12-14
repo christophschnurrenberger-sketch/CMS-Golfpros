@@ -39,7 +39,7 @@ if (App::istPost() && App::aktion() === 'schnellbuchung') {
     [$neueId, $fehler] = Bookings::buchen([
         'service_id'  => App::postInt('service_id'),
         'customer_id' => App::postInt('customer_id'),
-        'trainer_id'  => App::postInt('trainer_id') ?: Auth::id(),
+        'trainer_id'  => (Auth::rolle() === 'trainer' ? Auth::id() : App::postInt('trainer_id')) ?: Auth::id(),
         'location_id' => App::postInt('location_id'),
         'start'       => $start,
         'ende'        => $ende,
@@ -80,7 +80,7 @@ if (App::istPost() && App::aktion() === 'verschieben') {
              . '&datum=' . App::post('tag');
 
     $termin = $id > 0 ? Tenant::find('bookings', $id) : null;
-    if ($termin === null) {
+    if (!$termin || (Auth::rolle() === 'trainer' && $termin['trainer_id'] != Auth::id())) {
         App::melden('Dieser Termin wurde nicht gefunden.', 'fehler');
         App::weiter($zurueck);
     }
@@ -90,7 +90,7 @@ if (App::istPost() && App::aktion() === 'verschieben') {
     }
 
     $alt = (string) $termin['start'];
-    [$okay, $fehler] = Bookings::umbuchen($id, $start, App::postInt('trainer_id'));
+    [$okay, $fehler] = Bookings::umbuchen($id, $start, (Auth::rolle() === 'trainer' ? Auth::id() : App::postInt('trainer_id')));
     if (!$okay) {
         App::melden($fehler, 'fehler');
         App::weiter($zurueck);
@@ -98,9 +98,10 @@ if (App::istPost() && App::aktion() === 'verschieben') {
 
     $kundeId = (int) $termin['customer_id'];
     $kunde   = $kundeId > 0 ? Tenant::find('customers', $kundeId) : null;
+    $versand = '';
     if (App::postBool('benachrichtigen') && $kunde !== null) {
         $ort = (int) $termin['location_id'] > 0 ? Tenant::find('locations', (int) $termin['location_id']) : null;
-        Mail::anKunden($kunde, 'Dein Termin wurde verschoben',
+        $gesendet = Mail::anKunden($kunde, 'Dein Termin wurde verschoben',
             "Hallo " . (string) $kunde['vorname'] . ",\n\n"
             . "dein Termin hat eine neue Zeit:\n\n"
             . "bisher: " . Util::datumLang($alt) . ", " . Util::uhrzeit($alt) . " Uhr\n"
@@ -110,55 +111,65 @@ if (App::istPost() && App::aktion() === 'verschieben') {
             . "\nPasst die neue Zeit nicht, melde dich einfach - dann finden wir\n"
             . "eine andere.\n\n"
             . Tenant::name());
+        $versand = $gesendet ? ' Nachricht zum Versand übergeben.' : ' Versand nicht bestätigt. Bitte prüfen.';
     }
 
     App::melden('Termin verschoben auf ' . Util::datum($start) . ', ' . Util::uhrzeit($start) . ' Uhr.'
-              . ($kunde !== null && App::postBool('benachrichtigen') ? ' Der Kunde wurde benachrichtigt.' : ''));
+              . $versand);
     App::weiter($zurueck);
 }
 
 $ansicht   = App::get('ansicht', 'woche');
 $datum     = App::get('datum', Util::heute());
-$trainerId = App::getInt('trainer', Auth::rolle() === 'trainer' ? Auth::id() : 0);
+$finanzrecht = Events::finanzen();
+$trainerId = Auth::rolle() === 'trainer' ? Auth::id() : App::getInt('trainer');
 $ortId     = App::getInt('ort');
 
-$zeiger = strtotime($datum) ?: time();
+$wahl = DateTimeImmutable::createFromFormat('!Y-m-d', $datum);
+if (!$wahl || $wahl->format('Y-m-d') !== $datum || $datum < '1900-01-01' || $datum > '2100-12-31') {
+    $datum = Util::heute();
+}
+$zeiger = strtotime($datum);
 
 switch ($ansicht) {
     case 'tag':
         $von = date('Y-m-d', $zeiger);
         $bis = $von;
         $tage = [$von];
-        $zurueck = date('Y-m-d', $zeiger - 86400);
-        $vor     = date('Y-m-d', $zeiger + 86400);
+        $zurueck = date('Y-m-d', strtotime('-1 day', $zeiger));
+        $vor     = date('Y-m-d', strtotime('+1 day', $zeiger));
         $ueberschrift = Util::datumLang($von);
         break;
     case 'monat':
         $von = date('Y-m-01', $zeiger);
         $bis = date('Y-m-t', $zeiger);
-        $zurueck = date('Y-m-d', strtotime('-1 month', $zeiger));
-        $vor     = date('Y-m-d', strtotime('+1 month', $zeiger));
+        $zurueck = date('Y-m-d', strtotime('first day of previous month', $zeiger));
+        $vor     = date('Y-m-d', strtotime('first day of next month', $zeiger));
         $ueberschrift = Util::monatName((int) date('n', $zeiger)) . ' ' . date('Y', $zeiger);
         break;
     default:
         $ansicht = 'woche';
         $montag = strtotime('monday this week', $zeiger);
         $von = date('Y-m-d', $montag);
-        $bis = date('Y-m-d', $montag + 6 * 86400);
+        $bis = date('Y-m-d', strtotime('+6 days', $montag));
         $tage = [];
         for ($i = 0; $i < 7; $i++) {
-            $tage[] = date('Y-m-d', $montag + $i * 86400);
+            $tage[] = date('Y-m-d', strtotime("+$i days", $montag));
         }
-        $zurueck = date('Y-m-d', $montag - 7 * 86400);
-        $vor     = date('Y-m-d', $montag + 7 * 86400);
+        $zurueck = date('Y-m-d', strtotime('-7 days', $montag));
+        $vor     = date('Y-m-d', strtotime('+7 days', $montag));
         $ueberschrift = 'KW ' . date('W', $montag) . ' · '
                       . Util::datum($von, false) . ' – ' . Util::datum($bis);
 }
 
-$filter = [];
-if ($trainerId > 0) { $filter['trainer'] = $trainerId; }
-if ($ortId > 0)     { $filter['location'] = $ortId; }
-$termine = Bookings::zeitraum($von . ' 00:00:00', $bis . ' 23:59:59', $filter + ['mit_abgesagt' => true]);
+$termine = Tagesplan::kalender($von, $bis, $trainerId, $ortId);
+$ziel = static fn(array $t) => Util::attr(App::url($t['event_url'] ?? '/app/buchung.php?id=' . (int) $t['id']));
+$stand = static function (array $t): string {
+    if (!isset($t['event_url'])) return pille(Bookings::statusName($t['status']), Bookings::statusFarbe($t['status']));
+    $status = ['geplant'=>'Geplant', 'veroeffentlicht'=>'Veröffentlicht', 'laeuft'=>'Läuft',
+        'abgesagt'=>'Abgesagt', 'abgeschlossen'=>'Abgeschlossen'];
+    return pille($status[$t['status']] ?? 'Event');
+};
 
 /* Termine nach Tag bündeln */
 $nachTag = [];
@@ -177,7 +188,8 @@ if ($fenster !== []) {
 }
 foreach ($termine as $t) {
     $s = (int) date('G', strtotime((string) $t['start'])) * 60;
-    $e = (int) date('G', strtotime((string) $t['ende'])) * 60 + 60;
+    $e = substr($t['ende'], 0, 10) !== substr($t['start'], 0, 10)
+        ? 1440 : (int) date('G', strtotime((string) $t['ende'])) * 60 + 60;
     $vonMin = min($vonMin, $s);
     $bisMin = max($bisMin, $e);
 }
@@ -194,16 +206,20 @@ $basisUrl = '/app/kalender.php?ansicht=' . $ansicht . '&trainer=' . $trainerId .
 
 $aktionen = '<div class="segment">'
   . '<a class="segment__teil' . ($ansicht === 'tag' ? ' ist-aktiv' : '') . '" href="'
-  . App::url('/app/kalender.php?ansicht=tag&datum=' . $datum . '&trainer=' . $trainerId) . '">Tag</a>'
+  . App::url('/app/kalender.php?ansicht=tag&datum=' . $datum . '&trainer=' . $trainerId . '&ort=' . $ortId) . '">Tag</a>'
   . '<a class="segment__teil' . ($ansicht === 'woche' ? ' ist-aktiv' : '') . '" href="'
-  . App::url('/app/kalender.php?ansicht=woche&datum=' . $datum . '&trainer=' . $trainerId) . '">Woche</a>'
+  . App::url('/app/kalender.php?ansicht=woche&datum=' . $datum . '&trainer=' . $trainerId . '&ort=' . $ortId) . '">Woche</a>'
   . '<a class="segment__teil' . ($ansicht === 'monat' ? ' ist-aktiv' : '') . '" href="'
-  . App::url('/app/kalender.php?ansicht=monat&datum=' . $datum . '&trainer=' . $trainerId) . '">Monat</a>'
+  . App::url('/app/kalender.php?ansicht=monat&datum=' . $datum . '&trainer=' . $trainerId . '&ort=' . $ortId) . '">Monat</a>'
   . '</div>'
   . (Auth::darf('bookings.write')
      ? '<a class="btn btn--primaer" href="' . App::url('/app/buchung.php?id=neu') . '">'
        . Icon::svg('plus', 15) . ' Termin</a>' : '');
 
+if (Auth::darf('bookings.write')) {
+    $aktionen .= '<a class="btn" href="' . Util::attr(App::url('/app/wetter.php?' .
+        http_build_query(['datum'=>$datum, 'ort'=>$ortId]))) . '">Wetter</a>';
+}
 $inhaltKlasse = 'inhalt--breit';
 require __DIR__ . '/partials/kopf.php';
 ?>
@@ -228,7 +244,7 @@ require __DIR__ . '/partials/kopf.php';
   <form method="get" class="reihe reihe--eng">
     <input type="hidden" name="ansicht" value="<?= Util::attr($ansicht) ?>">
     <input type="hidden" name="datum" value="<?= Util::attr($datum) ?>">
-    <?php if (count(Auth::trainer()) > 1): ?>
+    <?php if (Auth::rolle() !== 'trainer' && count(Auth::trainer()) > 1): ?>
       <select name="trainer" data-auto-absenden aria-label="Trainer">
         <option value="0">Alle Trainer</option>
         <?php foreach (Auth::trainer() as $t): ?>
@@ -267,7 +283,7 @@ require __DIR__ . '/partials/kopf.php';
     </div>
     <div class="monat">
       <?php for ($i = 0; $i < 42; $i++):
-        $tag = date('Y-m-d', $startTag + $i * 86400);
+        $tag = date('Y-m-d', strtotime("+$i days", $startTag));
         if ($i >= 35 && date('m', strtotime($tag)) !== date('m', $zeiger)) { break; }
         $fremd = date('m', strtotime($tag)) !== date('m', $zeiger);
         $heute = $tag === Util::heute();
@@ -276,15 +292,15 @@ require __DIR__ . '/partials/kopf.php';
           <div class="monat__zahl"><?= (int) date('j', strtotime($tag)) ?></div>
           <?php foreach (array_slice($liste, 0, 3) as $t):
             $service = $leistungen[(int) $t['service_id']] ?? null;
-            $farbe = $farben[(string) ($service['art'] ?? 'einzel')] ?? ''; ?>
+            $farbe = isset($t['event_url']) ? 'akzent' : ($farben[(string) ($service['art'] ?? 'einzel')] ?? ''); ?>
             <a class="termin termin--kompakt<?= $farbe !== '' ? ' termin--' . $farbe : '' ?><?= (string) $t['status'] === 'abgesagt' ? ' termin--abgesagt' : '' ?>"
-               style="position:static" href="<?= Util::attr(App::url('/app/buchung.php?id=' . (int) $t['id'])) ?>">
+               style="position:static" href="<?= $ziel($t) ?>">
               <span class="termin__titel"><?= Util::h(Util::uhrzeit((string) $t['start'])) ?>
                 <?= Util::h(Util::kuerzen((string) ($t['customer_id'] ? Customers::nameVonId((int) $t['customer_id']) : $t['titel']), 16)) ?></span>
             </a>
           <?php endforeach; ?>
           <?php if (count($liste) > 3): ?>
-            <a class="monat__mehr" href="<?= Util::attr(App::url('/app/kalender.php?ansicht=tag&datum=' . $tag)) ?>">
+            <a class="monat__mehr" href="<?= Util::attr(App::url('/app/kalender.php?ansicht=tag&datum=' . $tag . '&trainer=' . $trainerId . '&ort=' . $ortId)) ?>">
               +<?= count($liste) - 3 ?> weitere</a>
           <?php endif; ?>
         </div>
@@ -367,7 +383,9 @@ require __DIR__ . '/partials/kopf.php';
           foreach ($desTages as $nr => $t):
             $startMin = (int) date('G', strtotime((string) $t['start'])) * 60
                       + (int) date('i', strtotime((string) $t['start']));
-            $dauer = max(20, (strtotime((string) $t['ende']) - strtotime((string) $t['start'])) / 60);
+            $endeMin = substr($t['ende'], 0, 10) !== $tag ? 1440
+                : (int) substr($t['ende'], 11, 2) * 60 + (int) substr($t['ende'], 14, 2);
+            $dauer = max(20, $endeMin - $startMin);
             $oben  = ($startMin - $vonStunde * 60) / 60 * $stundeHoehe;
             $hoehe = $dauer / 60 * $stundeHoehe - 3;
             [$spur, $spurenGesamt, $stapel] = $spalten[$nr] ?? [0, 1, 0];
@@ -403,9 +421,9 @@ require __DIR__ . '/partials/kopf.php';
              * vorbei - genau daran scheiterte vorher das Hervorholen.
              */
             $service = $leistungen[(int) $t['service_id']] ?? null;
-            $farbe = $farben[(string) ($service['art'] ?? 'einzel')] ?? '';
+            $farbe = isset($t['event_url']) ? 'akzent' : ($farben[(string) ($service['art'] ?? 'einzel')] ?? '');
             $kunde = (int) $t['customer_id'] > 0 ? Customers::nameVonId((int) $t['customer_id']) : '';
-            $verschiebbar = Auth::darf('bookings.write') && (string) $t['status'] !== 'abgesagt';
+            $verschiebbar = !isset($t['event_url']) && Auth::darf('bookings.write') && (string) $t['status'] !== 'abgesagt';
             ?>
             <a class="termin<?= $farbe !== '' ? ' termin--' . $farbe : '' ?><?= (string) $t['status'] === 'abgesagt' ? ' termin--abgesagt' : '' ?><?= $verschiebbar ? ' termin--ziehbar' : '' ?><?= $hoehe < 34 ? ' termin--flach' : '' ?>"
                style="--oben:<?= round($oben, 1) ?>px;--hoehe:<?= round($hoehe, 1) ?>px;--spur:<?= $spur ?>;--spuren:<?= $spurenGesamt ?>"
@@ -421,13 +439,13 @@ require __DIR__ . '/partials/kopf.php';
                <?php endif; ?>
                <?php /* Kein title-Attribut: Der Browser blendet sonst seine
                         eigene Sprechblase ueber die Karte. */ ?>
-               href="<?= Util::attr(App::url('/app/buchung.php?id=' . (int) $t['id'])) ?>">
+               href="<?= $ziel($t) ?>">
               <span class="termin__kopf">
                 <span class="termin__zeit"><?= Util::h(Util::uhrzeit((string) $t['start'])) ?></span>
                 <span class="termin__name"><?= Util::h($kunde !== '' ? $kunde : (string) $t['titel']) ?></span>
               </span>
               <?php if ($hoehe >= 52): ?>
-                <span class="termin__was"><?= Util::h((string) $t['titel']) ?></span>
+                <span class="termin__was"><?= Util::h((string) ($t['zusatz'] ?? $t['titel'])) ?></span>
               <?php endif; ?>
 
               <?php
@@ -451,7 +469,7 @@ require __DIR__ . '/partials/kopf.php';
                   <span class="vorschau__tag"><?= Util::h(Util::datumLang((string) $t['start'])) ?></span>
                 </span>
                 <span class="vorschau__name"><?= Util::h($kunde !== '' ? $kunde : (string) $t['titel']) ?></span>
-                <span class="vorschau__was"><?= Util::h((string) $t['titel']) ?><?php
+                <span class="vorschau__was"><?= Util::h((string) ($t['zusatz'] ?? $t['titel'])) ?><?php
                   if ((int) $t['teilnehmer'] > 1): ?> · <?= (int) $t['teilnehmer'] ?> Teilnehmer<?php endif; ?></span>
 
                 <span class="vorschau__zeilen">
@@ -461,7 +479,7 @@ require __DIR__ . '/partials/kopf.php';
                   <?php if ($ort !== null): ?>
                     <span class="vorschau__zeile"><?= Icon::svg('pin', 14) ?><?= Util::h((string) $ort['name']) ?></span>
                   <?php endif; ?>
-                  <?php if ((int) $t['preis_cent'] > 0): ?>
+                  <?php if ($finanzrecht && (int) $t['preis_cent'] > 0): ?>
                     <span class="vorschau__zeile"><?= Icon::svg('euro', 14) ?><?= Util::h(Util::geld((int) $t['preis_cent'])) ?>
                       <?php if ((int) $t['customer_package_id'] > 0): ?>
                         <em class="vorschau__merk">aus dem Paket</em>
@@ -477,7 +495,7 @@ require __DIR__ . '/partials/kopf.php';
                 </span>
 
                 <span class="vorschau__fuss">
-                  <?= pille(Bookings::statusName((string) $t['status']), Bookings::statusFarbe((string) $t['status'])) ?>
+                  <?= $stand($t) ?>
                   <span class="vorschau__hinweis"><?= $verschiebbar ? 'Klicken zum Öffnen · Ziehen zum Verschieben' : 'Klicken zum Öffnen' ?></span>
                 </span>
               </span>
@@ -507,11 +525,11 @@ require __DIR__ . '/partials/kopf.php';
         <div class="tagesliste">
           <?php foreach ($desTages as $t):
             $service = $leistungen[(int) $t['service_id']] ?? null;
-            $farbe = $farben[(string) ($service['art'] ?? 'einzel')] ?? '';
+            $farbe = isset($t['event_url']) ? 'akzent' : ($farben[(string) ($service['art'] ?? 'einzel')] ?? '');
             $kunde = (int) $t['customer_id'] > 0 ? Customers::nameVonId((int) $t['customer_id']) : '';
             ?>
             <a class="tagesliste__zeile<?= (string) $t['status'] === 'abgesagt' ? ' ist-abgesagt' : '' ?>"
-               href="<?= Util::attr(App::url('/app/buchung.php?id=' . (int) $t['id'])) ?>">
+               href="<?= $ziel($t) ?>">
               <span class="tagesliste__zeit">
                 <strong><?= Util::h(Util::uhrzeit((string) $t['start'])) ?></strong>
                 <span><?= Util::h(Util::uhrzeit((string) $t['ende'])) ?></span>
@@ -519,14 +537,13 @@ require __DIR__ . '/partials/kopf.php';
               <span class="tagesliste__strich termin--<?= Util::attr($farbe !== '' ? $farbe : 'marke') ?>"></span>
               <span class="tagesliste__wer">
                 <strong><?= Util::h($kunde !== '' ? $kunde : (string) $t['titel']) ?></strong>
-                <span class="tagesliste__was"><?= Util::h((string) $t['titel']) ?>
-                  <?php if ((int) $t['preis_cent'] > 0): ?>
+                <span class="tagesliste__was"><?= Util::h((string) ($t['zusatz'] ?? $t['titel'])) ?>
+                  <?php if ($finanzrecht && (int) $t['preis_cent'] > 0): ?>
                     · <?= Util::h(Util::geldKurz((int) $t['preis_cent'])) ?>
                   <?php endif; ?></span>
               </span>
               <span class="tagesliste__status">
-                <?= pille(Bookings::statusName((string) $t['status']),
-                          Bookings::statusFarbe((string) $t['status'])) ?>
+                <?= $stand($t) ?>
               </span>
             </a>
           <?php endforeach; ?>
@@ -594,12 +611,12 @@ require __DIR__ . '/partials/kopf.php';
         </div>
       </div>
 
-      <?php if (count(Auth::trainer()) > 1): ?>
+      <?php if (Auth::rolle() !== 'trainer' && count(Auth::trainer()) > 1): ?>
         <div class="feld mt-4">
           <label class="feld__label" for="vs-trainer">Trainer</label>
           <select id="vs-trainer" name="trainer_id">
             <option value="0">unverändert</option>
-            <?php foreach (Auth::trainer() as $tr): ?>
+            <?php foreach (Terminplan::team([]) as $tr): if (Auth::rolle() === 'trainer' && $tr['id'] != Auth::id()) continue; ?>
               <option value="<?= (int) $tr['id'] ?>"><?= Util::h((string) $tr['name']) ?></option>
             <?php endforeach; ?>
           </select>
@@ -648,8 +665,8 @@ require __DIR__ . '/partials/kopf.php';
         <select id="sb-service" name="service_id">
           <?php foreach (Tenant::all('services', 'aktiv = 1', [], 'position, name') as $s): ?>
             <option value="<?= (int) $s['id'] ?>"
-                    data-preis="<?= Util::attr(Util::geldKurz((int) $s['preis_cent'])) ?>">
-              <?= Util::h((string) $s['name']) ?> · <?= Util::h(Util::geldKurz((int) $s['preis_cent'])) ?>
+                    <?php if ($finanzrecht): ?>data-preis="<?= Util::attr(Util::geldKurz((int) $s['preis_cent'])) ?>"<?php endif; ?>>
+              <?= Util::h((string) $s['name']) ?><?= $finanzrecht ? ' · ' . Util::h(Util::geldKurz((int) $s['preis_cent'])) : '' ?>
             </option>
           <?php endforeach; ?>
         </select>
@@ -669,7 +686,7 @@ require __DIR__ . '/partials/kopf.php';
         <div class="feld">
           <label class="feld__label" for="sb-trainer">Trainer</label>
           <select id="sb-trainer" name="trainer_id">
-            <?php foreach (Auth::trainer() as $tr): ?>
+            <?php foreach (Terminplan::team([]) as $tr): if (Auth::rolle() === 'trainer' && $tr['id'] != Auth::id()) continue; ?>
               <option value="<?= (int) $tr['id'] ?>"<?= (int) $tr['id'] === Auth::id() ? ' selected' : '' ?>>
                 <?= Util::h((string) $tr['name']) ?></option>
             <?php endforeach; ?>

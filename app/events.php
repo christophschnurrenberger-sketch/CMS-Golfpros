@@ -4,22 +4,28 @@ require __DIR__ . '/../lib/bootstrap.php';
 require __DIR__ . '/partials/helfer.php';
 
 Auth::fordern('modul.events');
+Auth::fordern('events.view');
 
 if (App::istPost()) {
     Auth::csrfFordern();
     Auth::fordern('events.write');
     if (App::aktion() === 'neu') {
-        $id = Events::speichern([
-            'titel' => App::post('titel'), 'art' => App::post('art', 'workshop'),
-            'start' => App::post('start') . ' ' . App::post('start_zeit', '09:00') . ':00',
-            'ende' => (App::post('ende') ?: App::post('start')) . ' ' . App::post('ende_zeit', '17:00') . ':00',
-            'kapazitaet' => max(1, App::postInt('kapazitaet', 12)),
-            'preis_cent' => Util::centAus(App::post('preis')),
-            'beschreibung' => App::post('beschreibung'),
-            'location_id' => App::postInt('location_id'),
-            'trainer_id' => App::postInt('trainer_id', Auth::id()),
-            'status' => 'geplant',
-        ]);
+        try {
+            $id = Events::speichern([
+                'titel' => App::post('titel'), 'art' => App::post('art', 'workshop'),
+                'start' => App::post('start') . ' ' . App::post('start_zeit', '09:00') . ':00',
+                'ende' => (App::post('ende') ?: App::post('start')) . ' ' . App::post('ende_zeit', '17:00') . ':00',
+                'kapazitaet' => App::post('kapazitaet'),
+                'preis_cent' => Events::preis(App::post('preis')),
+                'beschreibung' => App::post('beschreibung'),
+                'location_id' => App::postInt('location_id'),
+                'trainer_id' => App::postInt('trainer_id', Auth::id()),
+                'status' => 'geplant', 'kursrolle' => App::post('kursrolle', 'neutral'),
+            ]);
+        } catch (DomainException $e) {
+            App::melden($e->getMessage(), 'fehler');
+            App::weiter('/app/events.php');
+        }
         App::melden('Event angelegt.');
         App::weiter('/app/event.php?id=' . $id);
     }
@@ -27,11 +33,11 @@ if (App::istPost()) {
 
 $zeit = App::get('zeit', 'kommend');
 $wo = $zeit === 'vergangen' ? 'start < :jetzt' : 'start >= :jetzt';
-$events = Tenant::all('events', $wo, ['jetzt' => Util::jetzt()],
+$events = Tenant::all('events', $wo, ['jetzt' => Events::jetzt()],
     $zeit === 'vergangen' ? 'start DESC' : 'start');
 
 $titel = 'Events';
-$unter = Tenant::count('events', 'start >= :jetzt', ['jetzt' => Util::jetzt()]) . ' kommende Termine · '
+$unter = Tenant::count('events', 'start >= :jetzt', ['jetzt' => Events::jetzt()]) . ' kommende Termine · '
        . Tenant::count('event_registrations', "status = 'angemeldet'") . ' Anmeldungen';
 $aktionen = Auth::darf('events.write')
     ? '<button class="btn btn--primaer" data-modal-auf="modal-event">' . Icon::svg('plus', 15) . ' Event anlegen</button>' : '';
@@ -64,10 +70,11 @@ require __DIR__ . '/partials/kopf.php';
          style="display:block;color:inherit">
         <div class="karte__koerper">
           <div class="reihe reihe--eng mb-3">
+            <?php if ($e['kursrolle'] !== 'neutral'): ?><?= pille(Events::ROLLEN[$e['kursrolle']], 'marke') ?><?php endif; ?>
             <?= pille(Events::ARTEN[(string) $e['art']][0] ?? (string) $e['art'], 'offen') ?>
             <?= pille((string) $e['status'], (string) $e['status'] === 'veroeffentlicht' ? 'erfolg' : '') ?>
             <div class="fueller"></div>
-            <span class="halbfett"><?= Util::h(Util::geldKurz((int) $e['preis_cent'])) ?></span>
+            <span class="halbfett"><?= Util::h(Util::geldKurz((int) $e['preis_cent'], Tenant::waehrung())) ?></span>
           </div>
           <h3 class="mb-2"><?= Util::h((string) $e['titel']) ?></h3>
           <div class="klein gedimmt reihe reihe--eng">
@@ -80,6 +87,9 @@ require __DIR__ . '/partials/kopf.php';
               <?= Util::h((string) ($e['ort_text'] ?: Events::ortName((int) $e['location_id']))) ?>
             </div>
           <?php endif; ?>
+          <?php if ($e['buchungsweg'] === 'extern'): ?>
+            <p class="klein mt-4">Externe Buchung · Verfügbarkeit beim Anbieter</p>
+          <?php else: ?>
           <div class="mt-4">
             <div class="reihe klein mb-2">
               <span class="gedimmt"><?= $belegt ?> von <?= (int) $e['kapazitaet'] ?> Plätzen</span>
@@ -94,9 +104,10 @@ require __DIR__ . '/partials/kopf.php';
             </div>
             <?= balken($quote, $quote >= 100 ? 'gefahr' : ($quote >= 80 ? 'warnung' : '')) ?>
           </div>
+          <?php endif; ?>
         </div>
         <div class="karte__fuss">
-          <span class="klein gedimmt">Umsatz <?= Util::h(Util::geldKurz(Events::umsatz((int) $e['id']))) ?></span>
+          <?php if (Events::finanzen()): ?><span class="klein gedimmt">Als bezahlt markiert · <?= Util::h(Util::geldKurz(Events::umsatz((int) $e['id']), Tenant::waehrung())) ?></span><?php endif; ?>
           <div class="fueller"></div>
           <?= Icon::svg('chevron-right', 15) ?>
         </div>
@@ -124,6 +135,12 @@ require __DIR__ . '/partials/kopf.php';
             <?php endforeach; ?>
           </select></div>
       </div>
+      <div class="feld"><label class="feld__label" for="rolle">Kursrolle</label>
+        <select name="kursrolle" id="rolle">
+          <?php foreach (Events::ROLLEN as $wert => $text): ?>
+            <option value="<?= $wert ?>"><?= $text ?></option>
+          <?php endforeach; ?>
+        </select></div>
       <div class="feld-reihe feld-reihe--2">
         <div class="feld"><label class="feld__label" for="ev-start">Beginn</label>
           <div class="reihe reihe--eng">
@@ -150,15 +167,7 @@ require __DIR__ . '/partials/kopf.php';
       <div class="feld"><label class="feld__label" for="ev-text">Beschreibung</label>
         <textarea class="eingabe" id="ev-text" name="beschreibung" rows="4" data-waechst
                   placeholder="Was passiert an diesem Tag? Was ist enthalten, was mitzubringen?"></textarea></div>
-      <?php $orte = Tenant::all('locations', 'aktiv = 1', [], 'name');
-      if (count($orte) > 1): ?>
-        <div class="feld"><label class="feld__label" for="ev-ort">Standort</label>
-          <select id="ev-ort" name="location_id">
-            <?php foreach ($orte as $o): ?>
-              <option value="<?= (int) $o['id'] ?>"><?= Util::h((string) $o['name']) ?></option>
-            <?php endforeach; ?>
-          </select></div>
-      <?php endif; ?>
+      <?php require __DIR__ . '/partials/veranstaltungsort.php'; ?>
     </div>
     <div class="modal__fuss"><div class="fueller"></div>
       <button type="button" class="btn" data-modal-zu>Abbrechen</button>

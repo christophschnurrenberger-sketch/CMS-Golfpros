@@ -31,6 +31,16 @@ const SCHRITTE = [
 $w       = Tenant::workspace() ?? [];
 $schritt = max(1, min(9, App::getInt('schritt', max(1, (int) ($w['onboarding_schritt'] ?? 0) + 1))));
 
+/** Das einfache Wochenraster darf keine individuellen Tages- oder Standortregeln ersetzen. */
+function individuelleZeiten(array $zeiten): bool
+{
+    foreach ($zeiten as $zeit) {
+        if (!$zeit['aktiv'] || $zeit['location_id'] || $zeit['von_min'] != $zeiten[0]['von_min']
+            || $zeit['bis_min'] != $zeiten[0]['bis_min']) return true;
+    }
+    return count(array_unique(array_column($zeiten, 'wochentag'))) !== count($zeiten);
+}
+
 /* --------------------------------------------------------- Speichern --- */
 
 if (App::istPost()) {
@@ -99,19 +109,32 @@ if (App::istPost()) {
     }
 
     if ($schritt === 5) {
-        $von = Util::zeitZuMinuten(App::post('von', '09:00'));
-        $bis = Util::zeitZuMinuten(App::post('bis', '18:00'));
-        $tage = array_map('intval', App::postListe('tage'));
-        Tenant::deleteWhere('availability', 'user_id = :u', ['u' => Auth::id()]);
-        foreach ($tage as $tag) {
-            if ($tag < 0 || $tag > 6 || $bis <= $von) {
-                continue;
-            }
-            Tenant::insert('availability', [
-                'user_id' => Auth::id(), 'location_id' => 0,
-                'wochentag' => $tag, 'von_min' => $von, 'bis_min' => $bis, 'aktiv' => 1,
-            ]);
+        if (individuelleZeiten(Tenant::all('availability', 'user_id=:u', ['u'=>Auth::id()]))) {
+            App::melden('Individuelle Arbeitszeiten wurden beibehalten.');
+            App::weiter('/app/onboarding.php?schritt=6');
         }
+        $anfang = App::post('von', '09:00');
+        $ende = App::post('bis', '18:00');
+        $von = Util::zeitZuMinuten($anfang);
+        $bis = Util::zeitZuMinuten($ende);
+        $tage = array_unique(App::postListe('tage'));
+        $format = '/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/D';
+        if (!preg_match($format, $anfang) || !preg_match($format, $ende) || $bis <= $von
+            || !$tage || array_diff($tage, range(0,6))) {
+            App::melden('Bitte einen Wochentag und eine gültige Zeitspanne wählen. Die bisherigen Zeiten bleiben erhalten.', 'fehler');
+            App::weiter('/app/onboarding.php?schritt=5');
+        }
+        DB::mitSperrversuch(static function () use ($tage,$von,$bis) {
+            Terminplan::sperren(Auth::id());
+            if (individuelleZeiten(Tenant::all('availability', 'user_id=:u', ['u'=>Auth::id()]))) return;
+            Tenant::deleteWhere('availability', 'user_id = :u', ['u' => Auth::id()]);
+            foreach ($tage as $tag) {
+                Tenant::insert('availability', [
+                    'user_id' => Auth::id(), 'location_id' => 0,
+                    'wochentag' => (int) $tag, 'von_min' => $von, 'bis_min' => $bis, 'aktiv' => 1,
+                ]);
+            }
+        });
     }
 
     if ($schritt === 6) {
@@ -134,10 +157,19 @@ if (App::istPost()) {
     }
 
     if ($schritt === 9) {
-        $erzeugt = websiteErzeugen();
-        Tenant::aktualisieren(['onboarding_schritt' => 9]);
-        Audit::schreiben('erstellt', 'workspace', Tenant::id(), 'Einrichtung abgeschlossen');
-        App::melden('Fertig. ' . $erzeugt . ' – die Website ist online.');
+        $erzeugt = DB::mitSperrversuch(static function () {
+            $p = ['w'=>Tenant::id()];
+            if (DB::istSqlite()) {
+                DB::query('UPDATE workspaces SET onboarding_schritt=onboarding_schritt WHERE id=:w', $p);
+            } else {
+                DB::one('SELECT id FROM workspaces WHERE id=:w FOR UPDATE', $p);
+            }
+            $meldung = websiteErzeugen();
+            Tenant::aktualisieren(['onboarding_schritt' => 9]);
+            Audit::schreiben('erstellt', 'workspace', Tenant::id(), 'Einrichtung abgeschlossen');
+            return $meldung;
+        });
+        App::melden('Einrichtung gespeichert. ' . $erzeugt . '.');
         App::weiter('/app/');
     }
 
@@ -260,11 +292,12 @@ $ohneKopf = false;
 require __DIR__ . '/partials/kopf.php';
 ?>
 
-<div class="schritte mb-5">
+<div class="schritte tp-schritte mb-5">
   <?php foreach (SCHRITTE as $n => [$name, $beschreibung]):
     $erledigt = $n < $schritt;
     $jetzt    = $n === $schritt; ?>
-    <a class="schritt<?= $jetzt ? ' ist-aktiv' : '' ?><?= $erledigt ? ' ist-fertig' : '' ?>"
+    <a aria-label="<?= Util::attr('Schritt ' . $n . ' · ' . $name) ?>" <?= $jetzt ? 'aria-current="step"' : '' ?>
+       class="schritt<?= $jetzt ? ' ist-aktiv' : '' ?><?= $erledigt ? ' ist-fertig' : '' ?>"
        href="<?= Util::attr(App::url('/app/onboarding.php?schritt=' . $n)) ?>">
       <span class="schritt__zahl"><?= $erledigt ? Icon::svg('check', 13) : $n ?></span>
       <span class="schritt__name"><?= Util::h($name) ?></span>
@@ -273,7 +306,7 @@ require __DIR__ . '/partials/kopf.php';
   <?php endforeach; ?>
 </div>
 
-<form method="post" class="karte" style="max-width:820px;margin:0 auto">
+<form method="post" class="karte tp-einrichtung" style="max-width:820px;margin:0 auto">
   <?= Auth::csrfFeld() ?>
   <input type="hidden" name="schritt" value="<?= $schritt ?>">
   <div class="karte__kopf">
@@ -357,20 +390,20 @@ require __DIR__ . '/partials/kopf.php';
       </div>
 
     <?php elseif ($schritt === 4): ?>
-      <p class="gedimmt mb-4">Drei Vorschläge zum Anpassen. Was du hier einträgst, steht sofort
-        auf der Website und in der Online-Buchung. Leere Zeilen werden übersprungen.</p>
+      <p class="gedimmt mb-4">Neue Einzeltrainings sind sofort online buchbar. Leere Zeilen werden übersprungen.
+        Bestehende Angebote änderst du unter „Leistungen“. Gruppenkurse mit mehreren Plätzen legst du unter „Events“ an.</p>
       <?php
       $vorschlaege = [
           ['Einzeltraining 60 Minuten', 60, '75,00'],
           ['Einzeltraining 30 Minuten', 30, '42,00'],
-          ['Platzreifekurs (Gruppe)', 120, '349,00'],
+          ['', 60, ''],
       ];
       foreach ($vorschlaege as $i => [$name, $dauer, $preis]):
         $vorhanden = $leistungen[$i] ?? null; ?>
         <div class="feld-reihe feld-reihe--3 mb-2">
           <div class="feld"><label class="feld__label" for="l-n<?= $i ?>">Leistung <?= $i + 1 ?></label>
             <input class="eingabe" id="l-n<?= $i ?>" name="l_name[]"
-                   value="<?= Util::attr((string) ($vorhanden['name'] ?? $name)) ?>"></div>
+                   value="<?= Util::attr((string) ($vorhanden['name'] ?? ($leistungen ? '' : $name))) ?>"></div>
           <div class="feld"><label class="feld__label" for="l-d<?= $i ?>">Dauer</label>
             <div class="eingabe-gruppe">
               <input class="eingabe" id="l-d<?= $i ?>" type="number" name="l_dauer[]" min="15" step="5"
@@ -389,6 +422,10 @@ require __DIR__ . '/partials/kopf.php';
       <?php endforeach; ?>
 
     <?php elseif ($schritt === 5): ?>
+      <?php if (individuelleZeiten($zeiten)): ?>
+        <p>Deine individuellen Arbeitszeiten bleiben erhalten.</p>
+        <a class="btn" href="<?= Util::attr(App::url('/app/verfuegbarkeit.php')) ?>">Arbeitszeiten ansehen</a>
+      <?php else: ?>
       <p class="gedimmt mb-4">Grobe Zeiten genügen. Einzelne Ausnahmen, Urlaub und
         Blockzeiten trägst du später im Kalender ein.</p>
       <div class="feld">
@@ -410,6 +447,7 @@ require __DIR__ . '/partials/kopf.php';
                  value="<?= Util::attr(Util::minutenZuZeit((int) ($zeiten[0]['bis_min'] ?? 1080))) ?>"></div>
       </div>
 
+      <?php endif; ?>
     <?php elseif ($schritt === 6): ?>
       <p class="gedimmt mb-4">Die Auswahl bestimmt die Überschriften und Texte, die auf deiner
         Website vorgeschlagen werden – ändern kannst du sie jederzeit.</p>
@@ -493,13 +531,13 @@ require __DIR__ . '/partials/kopf.php';
     <?php else: ?>
       <div class="mitte">
         <div class="leerzustand__symbol" style="margin:0 auto 14px"><?= Icon::svg('wand', 26) ?></div>
-        <h3 class="mb-2">Jetzt wird die Website gebaut</h3>
+        <h3 class="mb-2">Website und Buchung prüfen</h3>
         <p class="gedimmt mb-5" style="max-width:520px;margin:0 auto 24px">
-          Aus deinen Angaben entstehen eine fertige Startseite, die Seiten „Über mich“,
-          „Leistungen“ und „Kontakt“ sowie Impressum, Datenschutz und AGB – alles
-          veröffentlicht und sofort erreichbar. Ändern kannst du später jeden Block.
+          Beim Abschluss werden fehlende Seiten angelegt und veröffentlicht.
+          Bereits vorhandene Seiten bleiben erhalten.
         </p>
       </div>
+      <?php require __DIR__ . '/partials/buchbarkeit.php'; ?>
       <div class="raster raster--2">
         <?php foreach ([
           ['Betrieb', (string) ($w['name'] ?? '—'), 'settings', 2],
@@ -533,7 +571,7 @@ require __DIR__ . '/partials/kopf.php';
         Überspringen</a>
     <?php endif; ?>
     <button class="btn btn--primaer" type="submit">
-      <?= $schritt === 9 ? 'Website erzeugen und loslegen' : 'Weiter' ?>
+      <?= $schritt === 9 ? 'Fehlende Seiten veröffentlichen' : 'Weiter' ?>
       <?= Icon::svg($schritt === 9 ? 'check' : 'arrow-right', 15) ?></button>
   </div>
 </form>

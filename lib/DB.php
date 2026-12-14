@@ -159,23 +159,62 @@ final class DB
      */
     public static function transaktion(callable $arbeit)
     {
-        if (self::$tiefe === 0) {
-            self::pdo()->beginTransaction();
+        if (self::$tiefe > 0) {
+            return $arbeit();
         }
-        self::$tiefe++;
+        self::pdo()->beginTransaction();
+        self::$tiefe = 1;
         try {
             $ergebnis = $arbeit();
-            self::$tiefe--;
-            if (self::$tiefe === 0) {
-                self::pdo()->commit();
-            }
-            return $ergebnis;
+            self::pdo()->commit();
         } catch (Throwable $e) {
-            self::$tiefe--;
-            if (self::$tiefe === 0 && self::pdo()->inTransaction()) {
+            self::$danach = [];
+            if (self::pdo()->inTransaction()) {
                 self::pdo()->rollBack();
             }
             throw $e;
+        } finally {
+            self::$tiefe = 0;
+        }
+        $aufgaben = self::$danach;
+        self::$danach = [];
+        foreach ($aufgaben as $aufgabe) {
+            try {
+                $aufgabe();
+            } catch (Throwable $e) {
+                // Der fachliche Vorgang ist wirksam. Kein automatischer zweiter Versuch.
+                error_log('TeePilot: Folgeaktion nach Commit prüfen (' . get_class($e) . ')');
+            }
+        }
+        return $ergebnis;
+    }
+
+    /** Nur für rein transaktionale Arbeit. Wiederholen erst nach vollständigem Rollback. */
+    public static function mitSperrversuch(callable $arbeit)
+    {
+        if (self::$tiefe > 0) return $arbeit();
+        for ($versuch = 1; ; $versuch++) {
+            try {
+                return self::transaktion($arbeit);
+            } catch (PDOException $e) {
+                $konflikte = self::istSqlite() ? [5, 6, 517] : [1020, 1205, 1213];
+                if ($versuch >= 3 || !in_array((int) ($e->errorInfo[1] ?? 0), $konflikte, true)
+                    || self::pdo()->inTransaction()) {
+                    throw $e;
+                }
+                usleep(random_int(10000, 30000) * $versuch);
+            }
+        }
+    }
+
+    private static array $danach = [];
+
+    public static function nachCommit(callable $arbeit): void
+    {
+        if (self::$tiefe > 0) {
+            self::$danach[] = $arbeit;
+        } else {
+            $arbeit();
         }
     }
 

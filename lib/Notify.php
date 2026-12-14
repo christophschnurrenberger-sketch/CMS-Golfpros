@@ -31,6 +31,7 @@ final class Notify
      */
     private const NUR_MIT_RECHT = [
         'teepilot' => 'settings.allgemein',
+        'payment' => 'payments.view',
     ];
 
     public static function senden(string $kategorie, string $titel, string $text = '', string $link = '', int $userId = 0): int
@@ -108,6 +109,7 @@ final class Notify
     /** Darf der angemeldete Benutzer Meldungen dieser Kategorie sehen? */
     public static function kategorieSichtbar(string $kategorie): bool
     {
+        if ($kategorie === 'payment') return Events::finanzen();
         return !isset(self::NUR_MIT_RECHT[$kategorie]) || Auth::darf(self::NUR_MIT_RECHT[$kategorie]);
     }
 

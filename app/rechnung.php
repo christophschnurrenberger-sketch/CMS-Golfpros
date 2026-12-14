@@ -58,14 +58,14 @@ if (App::istPost()) {
     }
 
     if ($aktion === 'bezahlt' && $id > 0) {
-        Invoices::alsBezahlt($id);
-        App::melden('Als bezahlt verbucht.');
+        $ok = Invoices::alsBezahlt($id);
+        App::melden($ok ? 'Als bezahlt verbucht.' : 'Kein offener Betrag. Bitte Beleg prüfen.', $ok ? 'erfolg' : 'info');
         App::weiter('/app/rechnung.php?id=' . $id);
     }
 
     if ($aktion === 'storno' && $id > 0) {
         $gutschrift = Invoices::stornieren($id, App::post('grund'));
-        App::melden('Rechnung storniert. Es wurde eine Gutschrift erzeugt.');
+        App::melden($gutschrift ? 'Rechnung storniert. Die Gutschrift liegt vor.' : 'Keine neue Gutschrift erstellt.', $gutschrift ? 'erfolg' : 'info');
         App::weiter('/app/rechnung.php?id=' . ($gutschrift ?: $id));
     }
 

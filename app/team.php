@@ -29,6 +29,28 @@ if (App::istPost()) {
         App::weiter('/app/team.php');
     }
 
+    if ($aktion === 'checkinrecht') {
+        Auth::fordern('modul.events');
+        Auth::fordern('events.checkin');
+        $u = Tenant::find('users', $id);
+        if (!Auth::istInhaber() || !$u || $u['rolle'] !== 'assistant') {
+            http_response_code(403);
+            App::verweigert('events.checkin');
+            exit;
+        }
+        // Nur den Zusatz für den Empfang ändern. Entzogene Rechte bleiben vorrangig.
+        $rechte = Util::ausJson($u['rechte']);
+        $erlaubt = App::postBool('erlaubt');
+        $rechte['zusatz'] = array_values(array_diff((array) ($rechte['zusatz'] ?? []), ['events.checkin']));
+        if ($erlaubt) $rechte['zusatz'][] = 'events.checkin';
+        $json = Util::json($rechte);
+        if ($json !== $u['rechte']) {
+            Tenant::update('users', $id, ['rechte' => $json]);
+            Audit::schreiben('geaendert', 'user', $id, $erlaubt ? 'Check-in freigegeben' : 'Check-in-Freigabe entfernt');
+        }
+        App::melden('Check-in-Freigabe gespeichert. Persönliche Sperren bleiben wirksam.');
+    }
+
     if ($aktion === 'speichern') {
         $email  = strtolower(trim(App::post('email')));
         $rolle  = App::post('rolle', 'trainer');
@@ -196,7 +218,20 @@ require __DIR__ . '/partials/kopf.php';
                 ]) ?>
             <?php if ($eigen): ?> <?= pille('du', 'marke') ?><?php endif; ?>
           </td>
-          <td><?= pille(Auth::rollenName((string) $u['rolle']), (string) $u['rolle'] === 'owner' ? 'marke' : '') ?></td>
+          <td><?= pille(Auth::rollenName((string) $u['rolle']), (string) $u['rolle'] === 'owner' ? 'marke' : '') ?>
+            <?php if ($u['rolle'] === 'assistant' && Auth::istInhaber() && !Support::aktiv()
+                && Auth::darf('modul.events') && Auth::darf('events.checkin')):
+                $rechte = Util::ausJson($u['rechte']);
+                $aktiv = in_array('events.checkin', $rechte['zusatz'] ?? [], true); ?>
+              <form method="post" class="mt-2">
+                <?= Auth::csrfFeld() ?>
+                <input type="hidden" name="aktion" value="checkinrecht">
+                <input type="hidden" name="id" value="<?= (int) $u['id'] ?>">
+                <button class="btn" type="submit" name="erlaubt" value="<?= $aktiv ? 0 : 1 ?>">
+                  <?= $aktiv ? 'Check-in entziehen' : 'Check-in erlauben' ?></button>
+              </form>
+            <?php endif; ?>
+          </td>
           <td class="nicht-mobil klein gedimmt">
             <?= $ortNamen === [] ? 'alle' : Util::h(implode(', ', $ortNamen)) ?>
           </td>

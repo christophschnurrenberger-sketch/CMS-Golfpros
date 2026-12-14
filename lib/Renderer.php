@@ -1240,22 +1240,34 @@ final class Renderer
     /** Termine als Liste mit dem Datum in Handschrift. */
     private static function blockEvents(array $d): string
     {
-        $events = Tenant::all('events', "status = 'veroeffentlicht' AND start >= :jetzt",
-            ['jetzt' => Util::jetzt()], 'start', max(1, (int) ($d['anzahl'] ?? 3)));
+        if (!Events::verfuegbar()) {
+            return '';
+        }
+        $events = Tenant::all('events', "status = 'veroeffentlicht' AND start > :jetzt",
+            ['jetzt' => Events::jetzt()], 'start', max(1, (int) ($d['anzahl'] ?? 3)));
         $liste = '';
         foreach ($events as $e) {
             $frei = Events::freiePlaetze($e);
+            $aktion = '';
+            if ($e['buchungsweg'] === 'extern' && Events::externerLink($e['extern_url'])) {
+                $aktion = '<a class="knopf" rel="noreferrer" href="' . Util::attr(Kurskontakt::link($e))
+                    . '">Extern buchen · Schulwebsite verlassen</a>';
+            } elseif ($e['buchungsweg'] === 'vorort') {
+                $label = $frei > 0 ? 'Platz auswählen' : ($e['warteliste'] ? 'Auf die Warteliste' : 'Andere Termine');
+                $aktion = '<a class="knopf" href="' . Util::attr(Oeffentlich::url('/event.php', ['w' => Tenant::workspace()['slug'], 'id' => $e['id']]))
+                    . '">' . $label . '</a>';
+            }
             $liste .= '<article class="liste__teil">'
                     . '<div class="liste__kopf">'
                     . '<span class="liste__nummer">' . Util::h(Util::datum((string) $e['start'], false)) . '</span>'
                     . '<h3 class="liste__titel">' . Util::h((string) $e['titel']) . '</h3>'
-                    . '<span class="liste__preis">' . Util::h(Util::geldKurz((int) $e['preis_cent'])) . '</span>'
+                    . '<span class="liste__preis">' . Util::h(Util::geld((int) $e['preis_cent'], Tenant::waehrung()) . ' pro Person') . '</span>'
                     . '</div>'
                     . '<div class="liste__koerper">'
-                    . '<p class="liste__text">' . Util::h(Util::datumLang((string) $e['start'])) . ' · '
+                    . '<p class="liste__text">' . Util::h(Util::datumZeit($e['start'])) . ' · '
                     . Util::h((string) ($e['ort_text'] ?: Events::ortName((int) $e['location_id']))) . '</p>'
                     . '<div class="liste__neben"><p class="leise" style="margin:0">'
-                    . ($frei > 0 ? 'noch ' . ($frei === 1 ? '1 Platz' : $frei . ' Plätze') : 'ausgebucht') . '</p></div>'
+                    . ($e['buchungsweg'] === 'extern' ? 'Verfügbarkeit beim Anbieter' : ($frei > 0 ? 'noch ' . ($frei === 1 ? '1 Platz' : $frei . ' Plätze') : 'ausgebucht')) . '</p>' . $aktion . '</div>'
                     . '</div></article>';
         }
         if ($liste === '') {

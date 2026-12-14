@@ -54,11 +54,12 @@ if ($kunde !== null) {
     if ((int) $satz['customer_id'] !== (int) $kunde['id']) {
         nichtDa();
     }
+    if ($art === 'video' && !Videos::sichtbar((int) $kunde['id'], $id)) nichtDa();
     /* Unterlagen sieht der Kunde nur, wenn der Trainer sie freigegeben hat. */
     if ($art === 'dokument' && (int) ($satz['sichtbar_portal'] ?? 0) !== 1) {
         nichtDa();
     }
-} elseif (!Auth::darf($art === 'video' ? 'video.view' : 'customers.view')) {
+} elseif (($art === 'video' && !Auth::darf('modul.video')) || !Auth::darf($art === 'video' ? 'video.view' : 'customers.view')) {
     nichtDa();
 }
 

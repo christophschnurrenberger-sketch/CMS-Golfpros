@@ -11,7 +11,8 @@ Auth::fordern('modul.bookings');
 
 $zeitraum  = App::get('zeit', 'kommend');
 $status    = App::get('status', 'alle');
-$trainerId = App::getInt('trainer', Auth::rolle() === 'trainer' ? Auth::id() : 0);
+$finanzrecht = Events::finanzen();
+$trainerId = Auth::rolle() === 'trainer' ? Auth::id() : App::getInt('trainer');
 $suche     = App::get('q');
 $seite     = max(1, App::getInt('seite', 1));
 $proSeite  = 50;
@@ -59,7 +60,7 @@ $sortierung = $zeitraum === 'vergangen' ? 'start DESC' : 'start';
 $gesamt = Tenant::count('bookings', $bedingung, $p);
 $liste  = Tenant::all('bookings', $bedingung, $p, $sortierung, $proSeite, ($seite - 1) * $proSeite);
 
-$umsatzOffen = Tenant::sum('bookings', 'preis_cent',
+$umsatzOffen = !$finanzrecht ? 0 : Tenant::sum('bookings', 'preis_cent',
     'bezahlt = 0 AND customer_package_id = 0 AND status IN ("bestaetigt","erschienen")');
 
 $titel = 'Buchungen';
@@ -93,7 +94,7 @@ require __DIR__ . '/partials/kopf.php';
         <option value="<?= $k ?>"<?= $status === $k ? ' selected' : '' ?>><?= Util::h($name) ?></option>
       <?php endforeach; ?>
     </select>
-    <?php if (count(Auth::trainer()) > 1): ?>
+    <?php if (Auth::rolle() !== 'trainer' && count(Auth::trainer()) > 1): ?>
       <select name="trainer" data-auto-absenden aria-label="Trainer">
         <option value="0">Alle Trainer</option>
         <?php foreach (Auth::trainer() as $t): ?>
@@ -118,7 +119,7 @@ require __DIR__ . '/partials/kopf.php';
         <thead><tr>
           <th>Wann</th><th>Leistung</th><th>Kunde</th>
           <th class="nicht-mobil">Trainer</th><th class="nicht-mobil">Quelle</th>
-          <th class="zahl">Preis</th><th>Status</th>
+          <?php if ($finanzrecht): ?><th class="zahl">Preis</th><?php endif; ?><th>Status</th>
         </tr></thead>
         <tbody>
         <?php foreach ($liste as $b):
@@ -148,7 +149,7 @@ require __DIR__ . '/partials/kopf.php';
                          'automation' => 'Automation'][(string) $b['quelle']] ?? (string) $b['quelle'],
                         in_array((string) $b['quelle'], ['website', 'portal'], true) ? 'info' : 'offen') ?>
             </td>
-            <td class="zahl tabnum">
+            <?php if ($finanzrecht): ?><td class="zahl tabnum">
               <?php if ((int) $b['customer_package_id'] > 0): ?>
                 <span class="gedimmt-2">Paket</span>
               <?php else: ?>
@@ -158,7 +159,7 @@ require __DIR__ . '/partials/kopf.php';
                 <?php endif; ?>
               <?php endif; ?>
             </td>
-            <td><?= pille(Bookings::statusName((string) $b['status']), Bookings::statusFarbe((string) $b['status'])) ?></td>
+            <?php endif; ?><td><?= pille(Bookings::statusName((string) $b['status']), Bookings::statusFarbe((string) $b['status'])) ?></td>
           </tr>
         <?php endforeach; ?>
         </tbody>

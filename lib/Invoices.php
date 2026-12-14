@@ -40,7 +40,7 @@ final class Invoices
      */
     public static function erstellen(array $positionen, array $o = []): int
     {
-        return DB::transaktion(function () use ($positionen, $o) {
+        return DB::mitSperrversuch(function () use ($positionen, $o) {
             $kundeId = (int) ($o['customer_id'] ?? 0);
             $kunde   = $kundeId > 0 ? Tenant::find('customers', $kundeId) : null;
 
@@ -106,6 +106,24 @@ final class Invoices
      * @return array{0:int,1:string} Rechnungsnummer-ID und Fehlertext
      */
     public static function ausTerminen(array $terminIds, array $o = []): array
+    {
+        return DB::mitSperrversuch(static function () use ($terminIds, $o) {
+            $ids = array_unique(array_map('intval', $terminIds));
+            sort($ids, SORT_NUMERIC);
+            foreach ($ids as $id) self::sperren('bookings', $id);
+            return self::termineAbrechnen($terminIds, $o);
+        });
+    }
+
+    private static function sperren(string $tabelle, int $id): ?array
+    {
+        $wo = ' WHERE workspace_id=:w AND id=:i';
+        $p = ['w'=>Tenant::id(), 'i'=>$id];
+        if (DB::istSqlite()) DB::query("UPDATE $tabelle SET id=id" . $wo, $p);
+        return DB::one("SELECT * FROM $tabelle" . $wo . (DB::istSqlite() ? '' : ' FOR UPDATE'), $p);
+    }
+
+    private static function termineAbrechnen(array $terminIds, array $o): array
     {
         $termine = [];
         foreach (array_unique(array_map('intval', $terminIds)) as $tid) {
@@ -208,59 +226,59 @@ final class Invoices
         return $id;
     }
 
-    public static function alsBezahlt(int $id, int $betragCent = 0): void
+    /** Betrag ist der kumulierte Eingang. Verbucht wird nur die noch fehlende Differenz. */
+    public static function alsBezahlt(int $id, int $betragCent = 0): bool
     {
-        /* Was auf einer bezahlten Rechnung steht, ist bezahlt - sonst
-           taucht derselbe Termin naechsten Monat wieder unter den offenen
-           Posten auf. */
-        foreach (self::termine($id) as $t) {
-            Tenant::update('bookings', (int) $t['id'], ['bezahlt' => 1]);
-        }
-        $r = Tenant::find('invoices', $id);
-        if (!$r) {
-            return;
-        }
-        $betrag = $betragCent > 0 ? $betragCent : (int) $r['summe_cent'];
-        Tenant::update('invoices', $id, [
-            'bezahlt_cent' => $betrag,
-            'status'       => $betrag >= (int) $r['summe_cent'] ? 'bezahlt' : 'offen',
-            'bezahlt_am'   => Util::jetzt(),
-        ]);
-        if ((int) $r['customer_id'] > 0) {
+        return DB::mitSperrversuch(static function () use ($id, $betragCent) {
+            $r = self::sperren('invoices', $id);
+            if (!$r || $r['art'] !== 'rechnung' || !in_array($r['status'], ['offen','ueberfaellig'], true)) return false;
+            $summe = (int) $r['summe_cent'];
+            $betrag = $betragCent ?: $summe;
+            $delta = $betrag - (int) $r['bezahlt_cent'];
+            if ($delta <= 0 || $betrag > $summe) return false;
+            $voll = $betrag === $summe;
+            Tenant::update('invoices', $id, [
+                'bezahlt_cent' => $betrag, 'status' => $voll ? 'bezahlt' : $r['status'],
+                'bezahlt_am' => $voll ? Util::jetzt() : null,
+            ]);
+            if ($voll) Tenant::updateWhere('bookings', ['bezahlt'=>1], 'invoice_id=:i', ['i'=>$id]);
             Tenant::insert('payments', [
                 'invoice_id' => $id, 'customer_id' => (int) $r['customer_id'],
                 'anbieter' => 'manuell', 'methode' => 'ueberweisung',
-                'betrag_cent' => $betrag, 'status' => 'bezahlt',
+                'betrag_cent' => $delta, 'status' => 'bezahlt',
             ]);
-        }
-        Audit::schreiben('bezahlt', 'invoice', $id, Util::geld($betrag));
+            Audit::schreiben('bezahlt', 'invoice', $id, Util::geld($delta));
+            return true;
+        });
     }
 
     /** Storno erzeugt eine Gutschrift – die Originalrechnung bleibt bestehen. */
     public static function stornieren(int $id, string $grund = ''): int
     {
-        $r = Tenant::find('invoices', $id);
-        if (!$r || $r['status'] === 'storniert') {
-            return 0;
-        }
-        $positionen = [];
-        foreach (Tenant::all('invoice_items', 'invoice_id = :i', ['i' => $id], 'position') as $z) {
-            $positionen[] = [
-                'titel' => (string) $z['titel'], 'beschreibung' => (string) $z['beschreibung'],
-                'menge' => (int) $z['menge'], 'preis_cent' => -(int) $z['einzelpreis_cent'],
-                'steuersatz' => (int) $z['steuersatz'],
-            ];
-        }
-        $gutschrift = self::erstellen($positionen, [
-            'customer_id' => (int) $r['customer_id'],
-            'art'         => 'gutschrift',
-            'status'      => 'bezahlt',
-            'storno_von'  => $id,
-            'notiz'       => 'Storno zu Rechnung ' . $r['nummer'] . ($grund !== '' ? ': ' . $grund : ''),
-        ]);
-        Tenant::update('invoices', $id, ['status' => 'storniert']);
-        Audit::schreiben('storniert', 'invoice', $id, (string) $r['nummer'] . ' ' . $grund);
-        return $gutschrift;
+        return DB::mitSperrversuch(static function () use ($id, $grund) {
+            $r = self::sperren('invoices', $id);
+            if (!$r || $r['art'] !== 'rechnung' || $r['status'] === 'storniert') {
+                return 0;
+            }
+            $positionen = [];
+            foreach (Tenant::all('invoice_items', 'invoice_id = :i', ['i' => $id], 'position') as $z) {
+                $positionen[] = [
+                    'titel' => (string) $z['titel'], 'beschreibung' => (string) $z['beschreibung'],
+                    'menge' => (int) $z['menge'], 'preis_cent' => -(int) $z['einzelpreis_cent'],
+                    'steuersatz' => (int) $z['steuersatz'],
+                ];
+            }
+            $gutschrift = self::erstellen($positionen, [
+                'customer_id' => (int) $r['customer_id'],
+                'art'         => 'gutschrift',
+                'status'      => 'bezahlt',
+                'storno_von'  => $id,
+                'notiz'       => 'Storno zu Rechnung ' . $r['nummer'] . ($grund !== '' ? ': ' . $grund : ''),
+            ]);
+            Tenant::update('invoices', $id, ['status' => 'storniert']);
+            Audit::schreiben('storniert', 'invoice', $id, (string) $r['nummer'] . ' ' . $grund);
+            return $gutschrift;
+        });
     }
 
     /** Läuft beim Dashboard mit: Fälligkeit prüfen. */

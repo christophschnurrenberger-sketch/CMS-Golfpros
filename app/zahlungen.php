@@ -4,6 +4,20 @@ require __DIR__ . '/../lib/bootstrap.php';
 require __DIR__ . '/partials/helfer.php';
 
 Auth::fordern('modul.payments');
+Auth::fordern('payments.view');
+
+if (App::istPost() && App::aktion() === 'ueberweisung') {
+    Auth::csrfFordern();
+    Auth::fordern('payments.write');
+    try {
+        Checkout::ueberweisung(App::postInt('bestellung'), App::post('betrag'), App::post('waehrung'),
+            App::post('datum'), App::post('referenz'));
+        App::melden('Überweisung verbucht. Die Rechnung ist im Kundenkonto hinterlegt.');
+    } catch (DomainException $e) {
+        App::melden($e->getMessage(), 'fehler');
+    }
+    App::weiter('/app/zahlungen.php');
+}
 
 $zeit = App::get('zeit', '30tage');
 $z = Analytics::zeitraum($zeit);
@@ -39,17 +53,48 @@ $aktionen .= '</select></form>';
 require __DIR__ . '/partials/kopf.php';
 ?>
 
+<?php foreach (DB::all("SELECT i.titel, o.nummer FROM order_items i
+    JOIN orders o ON o.id = i.order_id AND o.workspace_id = i.workspace_id
+    WHERE i.workspace_id = :w AND i.platzstatus = 'klaeren' AND o.status = 'bezahlt' ORDER BY i.id",
+    ['w' => Tenant::id()]) as $problem): ?>
+  <p class="hinweis hinweis--warnung">Bezahlt, Platz zu klären · <?= Util::h($problem['nummer']) ?>
+    · <?= Util::h($problem['titel']) ?> · Bitte mit der Kursleitung abgleichen.</p>
+<?php endforeach; ?>
 <?php if (!Stripe::eingerichtet()): ?>
   <div class="hinweis hinweis--warnung mb-4">
     <?= Icon::svg('alert', 17) ?>
     <div class="hinweis__text">
-      <span class="hinweis__titel">Testmodus</span>
-      Es ist kein Stripe-Schlüssel hinterlegt. Bestellungen werden angelegt und als bezahlt
-      verbucht, damit du alles ausprobieren kannst – es fließt aber kein Geld.
-      Für echte Zahlungen den Schlüssel in der <code>config.php</code> eintragen.
+      <span class="hinweis__titel">Keine Onlinezahlung eingerichtet</span>
+      Bestellungen bleiben bis zum bestätigten Zahlungseingang offen. Nur in der Demo wird die Zahlung simuliert.
     </div>
   </div>
 <?php endif; ?>
+
+<?php if (Events::finanzen() && Auth::darf('payments.write')):
+    $manuell = DB::all("SELECT o.* FROM orders o LEFT JOIN checkout_sessions c ON o.workspace_id=c.workspace_id AND o.id=c.order_id
+        WHERE o.workspace_id=:w AND o.status='offen' AND o.zahlungsart='ueberweisung' AND o.summe_cent>0 AND c.id IS NULL
+        ORDER BY o.id DESC LIMIT 100", ['w'=>Tenant::id()]);
+    if ($manuell): ?>
+    <details class="karte mb-4">
+      <summary class="karte__kopf">Überweisung zu einer offenen Bestellung erfassen</summary>
+      <form method="post" class="karte__koerper" data-bestaetigen="Vollständigen Zahlungseingang bestätigen und Bestellung einlösen?">
+        <?= Auth::csrfFeld() ?><input type="hidden" name="aktion" value="ueberweisung">
+        <div class="feld"><label class="feld__label" for="bestellung">Bestellung</label>
+          <select name="bestellung" id="bestellung" required><option value="">Bitte auswählen</option>
+            <?php foreach ($manuell as $o): ?>
+              <option value="<?= (int) $o['id'] ?>"><?= Util::h($o['nummer'] . ' · ' . $o['name'] . ' · ' . Util::geld($o['summe_cent'], $o['waehrung'])) ?></option>
+            <?php endforeach; ?>
+          </select></div>
+        <div class="feld-reihe feld-reihe--2">
+          <label>Betrag<input class="eingabe" name="betrag" inputmode="decimal" required></label>
+          <label>Währung<input class="eingabe" name="waehrung" value="<?= Util::attr(Tenant::workspace()['waehrung']) ?>" required></label>
+          <label>Eingang am<input class="eingabe" name="datum" type="date" max="<?= Util::heute() ?>" required></label>
+          <label>Bankreferenz<input class="eingabe" name="referenz" maxlength="80" required></label>
+        </div>
+        <button class="btn btn--primaer mt-3">Zahlung erfassen</button>
+      </form>
+    </details>
+<?php endif; endif; ?>
 
 <div class="raster raster--4 mb-5">
   <?= kennzahl('Eingegangen', Util::geld($eingegangen), ['icon' => 'euro', 'fuss' => $z['name']]) ?>

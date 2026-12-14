@@ -49,7 +49,7 @@ final class Commerce
      */
     public static function bestellen(array $positionen, array $o = []): int
     {
-        return DB::transaktion(function () use ($positionen, $o) {
+        return DB::mitSperrversuch(function () use ($positionen, $o) {
             $brutto = 0;
             foreach ($positionen as $p) {
                 $brutto += (int) $p['preis_cent'] * (int) $p['menge'];
@@ -91,7 +91,13 @@ final class Commerce
 
             foreach ($positionen as $p) {
                 $zeile = (int) $p['preis_cent'] * (int) $p['menge'];
+                $produkt = Tenant::find('products', (int) ($p['product_id'] ?? 0));
+                $event = in_array($produkt['art'] ?? '', ['event', 'workshop'], true);
                 Tenant::insert('order_items', [
+                    'produktart' => $produkt['art'] ?? null,
+                    'produktbezug' => $produkt['ref_id'] ?? null,
+                    'event_id' => $event ? (int) $produkt['ref_id'] : null,
+                    'platzstatus' => $event ? 'offen' : '',
                     'order_id'         => $orderId,
                     'product_id'       => (int) ($p['product_id'] ?? 0),
                     'titel'            => (string) $p['titel'],
@@ -119,15 +125,22 @@ final class Commerce
      */
     public static function alsBezahlt(int $orderId, string $zahlungsart = 'karte', string $externId = ''): void
     {
-        $order = Tenant::find('orders', $orderId);
-        if (!$order || $order['status'] === 'bezahlt') {
-            return;
-        }
-        DB::transaktion(function () use ($order, $orderId, $zahlungsart, $externId) {
-            Tenant::update('orders', $orderId, [
-                'status' => 'bezahlt', 'zahlungsart' => $zahlungsart, 'bezahlt_am' => Util::jetzt(),
-            ]);
-            Tenant::insert('payments', [
+        $order = DB::mitSperrversuch(function () use ($orderId, $zahlungsart, $externId) {
+            // Der erste Zugriff muss schreiben. Tenant::updateWhere liest vorher die Spaltenliste.
+            $p = ['w' => Tenant::id(), 'o' => $orderId];
+            if (DB::query("UPDATE orders SET status = 'bezahlt', zahlungsart = :art, bezahlt_am = :am
+                WHERE workspace_id = :w AND id = :o AND status = 'offen'",
+                $p + ['art' => $zahlungsart, 'am' => Util::jetzt()])->rowCount() !== 1) {
+                return null;
+            }
+            // InnoDB vor dem ersten konsistenten Lesen sperren, auch bei mehreren Kurspositionen.
+            $zeilen = DB::all('SELECT * FROM order_items WHERE workspace_id = :w AND order_id = :o ORDER BY id'
+                . (DB::istSqlite() ? '' : ' FOR UPDATE'), $p);
+            $kurse = array_unique(array_filter(array_map('intval', array_column($zeilen, 'event_id'))));
+            sort($kurse, SORT_NUMERIC);
+            foreach ($kurse as $kurs) Events::sperren($kurs);
+            $order = Tenant::find('orders', $orderId);
+            $zahlung = Tenant::insert('payments', [
                 'order_id'    => $orderId,
                 'customer_id' => (int) $order['customer_id'],
                 'anbieter'    => $externId !== '' ? 'stripe' : 'manuell',
@@ -138,18 +151,24 @@ final class Commerce
                 'extern_id'   => $externId,
             ]);
 
-            foreach (Tenant::all('order_items', 'order_id = :o', ['o' => $orderId]) as $zeile) {
+            foreach ($zeilen as $zeile) {
                 self::positionEinloesen($order, $zeile);
             }
 
             if ((int) $order['customer_id'] > 0) {
                 Customers::aktivitaet((int) $order['customer_id']);
-                Automations::ausloesen('purchase', [
+                DB::nachCommit(static fn() => Automations::ausloesen('purchase', [
                     'customer_id' => (int) $order['customer_id'], 'order_id' => $orderId,
-                ]);
+                ]));
             }
-            Invoices::ausBestellung($orderId);
+            $beleg = Invoices::ausBestellung($orderId);
+            if ($beleg) Tenant::update('payments', $zahlung, ['invoice_id'=>$beleg]);
+            Checkout::freigeben($orderId);
+            return $order;
         });
+        if (!$order) {
+            return;
+        }
 
         Notify::senden('payment', 'Zahlung eingegangen: ' . Util::geld((int) $order['summe_cent']),
             ($order['name'] ?: Customers::nameVonId((int) $order['customer_id'])) . ' · Bestellung ' . $order['nummer'],
@@ -161,6 +180,22 @@ final class Commerce
     private static function positionEinloesen(array $order, array $zeile): void
     {
         $produkt = (int) $zeile['product_id'] > 0 ? Tenant::find('products', (int) $zeile['product_id']) : null;
+        if ($zeile['produktart'] !== null) {
+            $produkt = ['art'=>$zeile['produktart'], 'ref_id'=>$zeile['produktbezug']] + ($produkt ?? []);
+        }
+        if ($zeile['event_id'] !== null || in_array($produkt['art'] ?? '', ['event', 'workshop'], true)) {
+            // Alte oder mehrdeutige Positionen nicht anhand eines inzwischen geänderten Produkts einlösen.
+            $ok = false;
+            if ((int) $zeile['event_id'] > 0 && (int) $zeile['menge'] === 1) {
+                [$ok] = Events::anmelden((int) $zeile['event_id'], (int) $order['customer_id'], (int) $order['id']);
+            }
+            Tenant::update('order_items', (int) $zeile['id'], ['platzstatus' => $ok ? 'bestaetigt' : 'klaeren']);
+            if (!$ok) {
+                Notify::senden('payment', 'Zahlung eingegangen, Platz prüfen', 'Bestellung ' . $order['nummer'],
+                    '/app/zahlungen.php');
+            }
+            return;
+        }
         if (!$produkt) {
             return;
         }
@@ -188,15 +223,8 @@ final class Commerce
                     ]);
                     break;
 
-                case 'event':
-                case 'workshop':
-                    if ($kundeId > 0 && (int) $produkt['ref_id'] > 0) {
-                        Events::anmelden((int) $produkt['ref_id'], $kundeId, (int) $order['id']);
-                    }
-                    break;
-
                 case 'merch':
-                    if ((int) $produkt['bestand'] >= 0) {
+                    if (isset($produkt['bestand']) && (int) $produkt['bestand'] >= 0) {
                         Tenant::update('products', (int) $produkt['id'],
                             ['bestand' => max(0, (int) $produkt['bestand'] - 1)]);
                     }
@@ -232,11 +260,14 @@ final class Commerce
     }
 
     /** @return array<int,array<string,mixed>> nutzbare Pakete eines Kunden */
-    public static function offenePakete(int $kundeId): array
+    public static function offenePakete(int $kundeId, ?int $leistung = null, string $start = ''): array
     {
-        return Tenant::all('customer_packages',
-            "customer_id = :k AND status = 'aktiv' AND einheiten_genutzt < einheiten_gesamt",
-            ['k' => $kundeId], 'laeuft_ab');
+        $pakete = Tenant::all('customer_packages',
+            "customer_id = :k AND status = 'aktiv' AND einheiten_genutzt < einheiten_gesamt
+            AND (laeuft_ab IS NULL OR laeuft_ab >= :zeit)",
+            ['k' => $kundeId, 'zeit' => max(Events::jetzt(), $start)], 'laeuft_ab, id');
+        if ($leistung === null) return $pakete;
+        return array_values(array_filter($pakete, static fn($p) => Paketkonto::verwendbar($p, $leistung, $start)));
     }
 
     /** Läuft beim Dashboard mit: abgelaufene Pakete schließen. */
@@ -281,10 +312,18 @@ final class Commerce
      */
     public static function naechsteNummer(string $tabelle, string $praefix): string
     {
+        // Pro Schule ein Nummernkreis. InnoDB muss auch nach früheren Lesezugriffen den aktuellen Stand liefern.
+        $sperre = DB::istSqlite() ? '' : ' FOR UPDATE';
+        $p = ['w' => Tenant::id()];
+        if (DB::istSqlite()) {
+            DB::query('UPDATE workspaces SET id=id WHERE id=:w', $p);
+        } else {
+            DB::one('SELECT id FROM workspaces WHERE id=:w FOR UPDATE', $p);
+        }
         $jahr = date('Y');
         $muster = $praefix . '-' . $jahr . '-%';
         $letzte = (string) DB::value(
-            'SELECT nummer FROM ' . $tabelle . ' WHERE workspace_id = :w AND nummer LIKE :m ORDER BY id DESC LIMIT 1',
+            'SELECT nummer FROM ' . $tabelle . ' WHERE workspace_id = :w AND nummer LIKE :m ORDER BY id DESC LIMIT 1' . $sperre,
             ['w' => Tenant::id(), 'm' => $muster], ''
         );
         $n = $letzte !== '' ? ((int) substr($letzte, strrpos($letzte, '-') + 1)) + 1 : 1;

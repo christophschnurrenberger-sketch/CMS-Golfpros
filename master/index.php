@@ -32,6 +32,19 @@ $pakete = Pakete::alle();
 $summeVerteilung = max(1, array_sum($verteilung));
 ?>
 
+<section class="tp-manager mb-5" aria-label="Handlungsbedarf">
+  <header><span>Betreiberzentrale</span><h2>Was steht an?</h2>
+    <a href="#pruefen">Details ansehen <?= Icon::svg('arrow-right', 16) ?></a></header>
+  <?php foreach ([
+      ['Testphase endet', count($achtung['test_endet']), 'in den nächsten 7 Tagen', '/master/instanzen.php?status=test'],
+      ['Kündigungen', count($achtung['kuendigung']), 'in den nächsten 30 Tagen', '#pruefen'],
+      ['Überfällige Rechnungen', $rg['ueber_anzahl'], 'heutiger Stand', '#pruefen'],
+  ] as [$text, $wert, $zeitraum, $ziel]): ?>
+    <a href="<?= $ziel[0] === '#' ? $ziel : Util::attr(App::url($ziel)) ?>">
+      <span><?= $text ?></span><strong><?= (int) $wert ?></strong><small><?= $zeitraum ?></small>
+    </a>
+  <?php endforeach; ?>
+</section>
 <?php if ($zahlen['demo'] > 0): ?>
   <p class="klein gedimmt mb-4"><?= Icon::svg('info', 14) ?>
     <?= $zahlen['demo'] === 1 ? 'Eine Demo-Instanz ist' : $zahlen['demo'] . ' Demo-Instanzen sind' ?>
@@ -53,7 +66,7 @@ $summeVerteilung = max(1, array_sum($verteilung));
   <?= kennzahl('Pakete', Util::zahl($zahlen['pakete']), ['icon' => 'layers', 'url' => '/master/pakete.php',
        'fuss' => 'aktiv angeboten']) ?>
   <div class="kennzahl">
-    <div class="kennzahl__kopf"><span class="kennzahl__label">Subscription-Wert</span>
+    <div class="kennzahl__kopf"><span class="kennzahl__label">Monatlicher Vertragswert</span>
       <span class="kennzahl__symbol"><?= Icon::svg('euro', 16) ?></span></div>
     <div class="kennzahl__wert"><?= $zahlen['vertraege'] > 0 ? Util::h(Util::geld($zahlen['vertragswert'])) : '—' ?>
       <?php if ($zahlen['vertraege'] > 0): ?><small>/ Monat</small><?php endif; ?></div>
@@ -107,7 +120,7 @@ $summeVerteilung = max(1, array_sum($verteilung));
   </div>
 </div>
 
-<div class="raster raster--haupt-neben mb-5">
+<div id="pruefen" class="raster raster--haupt-neben mb-5">
   <?= karteAuf('Aufmerksamkeit erforderlich') ?>
     <div class="karte__koerper">
       <?php $nichts = $achtung['test_endet'] === [] && $achtung['inaktiv'] === [] && $achtung['kuendigung'] === [] && $achtung['neu'] === []

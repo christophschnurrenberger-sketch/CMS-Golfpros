@@ -258,3 +258,16 @@
   });
 
 })();
+
+(() => {
+  const video = document.getElementById('analyse-video');
+  if (!video) return;
+  const hinweis = document.createElement('p');
+  hinweis.setAttribute('role', 'alert');
+  video.closest('.video-arbeit').before(hinweis);
+  const fehler = () => {
+    hinweis.textContent = 'Das Video lässt sich hier nicht abspielen. Du kannst deine Notizen als Entwurf speichern und die Aufnahme in einem anderen Browser prüfen.';
+  };
+  if (video.error) fehler();
+  video.addEventListener('error', fehler);
+})();

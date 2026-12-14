@@ -10,6 +10,11 @@ require __DIR__ . '/partials/helfer.php';
 
 Auth::fordern('modul.analytics');
 
+if (App::getInt('kurs')) {
+    require __DIR__ . '/partials/folgebericht.php';
+    exit;
+}
+
 $zeit = App::get('zeit', '30tage');
 $z = Analytics::zeitraum($zeit);
 $k = Analytics::kennzahlen($z);

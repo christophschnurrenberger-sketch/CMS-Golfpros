@@ -46,9 +46,6 @@ final class Erinnerungen
     public const VORGABE_VORLAUF  = [1440];
     public const VORGABE_KANAELE  = ['email', 'sms'];
 
-    /** Höchstens so oft wird ein misslungener Versand wiederholt. */
-    private const VERSUCHE = 3;
-
     /* ----------------------------------------------------- Vorgaben */
 
     public static function aktiv(): bool
@@ -112,7 +109,12 @@ final class Erinnerungen
      */
     public static function planen(int $bookingId, ?array $regeln = null): int
     {
-        $termin = Tenant::find('bookings', $bookingId);
+        return DB::mitSperrversuch(static fn() => self::anlegen($bookingId, $regeln));
+    }
+
+    private static function anlegen(int $bookingId, ?array $regeln): int
+    {
+        $termin = Bookings::sperren($bookingId);
         if (!$termin) {
             return 0;
         }
@@ -153,9 +155,15 @@ final class Erinnerungen
                      * Die Zeile entsteht trotzdem, damit am Termin steht,
                      * warum nichts kommt.
                      */
+                    if (Tenant::count('reminders', "booking_id=:b AND customer_id=:k AND kanal=:c AND vorlauf_min=:m
+                        AND status IN ('gesendet','uebergabe','unklar','fehlgeschlagen')
+                        AND (termin_start=:a OR (termin_start IS NULL AND faellig=:f))",
+                        ['b'=>$bookingId,'k'=>$kundeId,'c'=>$kanal,'m'=>$regel['vorlauf'],
+                         'a'=>$termin['start'],'f'=>date('Y-m-d H:i:s',$faellig)])) continue;
                     $zuSpaet = $faellig <= $jetzt;
                     Tenant::insert('reminders', [
                         'booking_id'  => $bookingId,
+                        'termin_start'=> $termin['start'],
                         'customer_id' => $kundeId,
                         'vorlauf_min' => $regel['vorlauf'],
                         'kanal'       => $kanal,
@@ -241,6 +249,8 @@ final class Erinnerungen
      */
     public static function versenden(int $limit = 25): int
     {
+        Tenant::updateWhere('reminders', ['status'=>'unklar','grund'=>'Übergabe unterbrochen. Zustellung prüfen.'],
+            "status='uebergabe' AND uebergabe_utc < :bis", ['bis'=>gmdate('Y-m-d H:i:s',time()-900)]);
         $faellig = Tenant::all('reminders',
             "status = 'geplant' AND faellig <= :jetzt", ['jetzt' => Util::jetzt()], 'faellig', $limit);
 
@@ -258,10 +268,10 @@ final class Erinnerungen
      *
      * @return array{0:bool,1:string}
      */
-    public static function jetztSenden(int $reminderId): array
+    public static function jetztSenden(int $reminderId, int $bookingId = 0): array
     {
         $zeile = Tenant::find('reminders', $reminderId);
-        if (!$zeile) {
+        if (!$zeile || ($bookingId && (int) $zeile['booking_id'] !== $bookingId)) {
             return [false, 'Diese Erinnerung wurde nicht gefunden.'];
         }
         $ok = self::einzelnVersenden($zeile, true);
@@ -272,6 +282,25 @@ final class Erinnerungen
     private static function einzelnVersenden(array $zeile, bool $vonHand = false): bool
     {
         $id     = (int) $zeile['id'];
+        $erlaubt = $vonHand ? ['geplant','fehlgeschlagen'] : ['geplant'];
+        if (!in_array($zeile['status'], $erlaubt, true)) return false;
+        // Reservieren, bevor ein externer Dienst aufgerufen wird. Nach einem Prozessabbruch
+        // darf ein zweiter Lauf nicht automatisch noch eine Nachricht schicken.
+        $belegt = Tenant::updateWhere('reminders', ['status'=>'uebergabe','uebergabe_utc'=>gmdate('Y-m-d H:i:s')],
+            'id=:i AND booking_id=:b AND status=:s AND versuche=:v',
+            ['i'=>$id,'b'=>$zeile['booking_id'],'s'=>$zeile['status'],'v'=>$zeile['versuche']]);
+        if ($belegt !== 1) return false;
+        try {
+            return self::uebergeben($zeile);
+        } catch (Throwable $e) {
+            self::abschliessen($id, 'unklar', 'Übergabe nicht bestätigt. Zustellung prüfen.', (int) $zeile['versuche'] + 1);
+            return false;
+        }
+    }
+
+    private static function uebergeben(array $zeile): bool
+    {
+        $id = (int) $zeile['id'];
         $termin = Tenant::find('bookings', (int) $zeile['booking_id']);
         $kanal  = (string) $zeile['kanal'];
 
@@ -279,20 +308,18 @@ final class Erinnerungen
             self::abschliessen($id, 'abgesagt', 'Der Termin besteht nicht mehr.');
             return false;
         }
-        /* Eine Anfrage ist noch kein Termin. Wer sie nicht bestätigt hat,
-           will den Kunden nicht an etwas erinnern, das vielleicht nicht
-           stattfindet. */
-        if (!$vonHand && (string) $termin['status'] === 'angefragt') {
-            self::abschliessen($id, 'uebersprungen', 'Der Termin war zur Fälligkeit noch nicht bestätigt.');
+        $start = $zeile['termin_start'] ?: date('Y-m-d H:i:s',strtotime($zeile['faellig']) + $zeile['vorlauf_min'] * 60);
+        $erlaubt = false;
+        foreach (self::regeln($termin) as $regel) {
+            if ($regel['vorlauf'] == $zeile['vorlauf_min'] && in_array($kanal,$regel['kanaele'],true)) $erlaubt = true;
+        }
+        if (!$erlaubt || $termin['status'] !== 'bestaetigt' || $start !== $termin['start'] || $start <= Events::jetzt()
+            || !in_array((int) $zeile['customer_id'],self::empfaenger((int) $termin['id'], (int) $termin['customer_id']),true)) {
+            self::abschliessen($id,'uebersprungen','Termin, Empfänger oder Erinnerungsregel hat sich geändert.');
             return false;
         }
-        if (!$vonHand && strtotime((string) $termin['start']) < time()) {
-            self::abschliessen($id, 'uebersprungen', 'Der Termin war vorbei, bevor die Erinnerung rausging.');
-            return false;
-        }
-
         $kunde = Tenant::find('customers', (int) $zeile['customer_id']);
-        if (!$kunde) {
+        if (!$kunde || $kunde['status'] !== 'aktiv') {
             self::abschliessen($id, 'uebersprungen', 'Zu diesem Termin ist kein Kunde hinterlegt.');
             return false;
         }
@@ -304,7 +331,7 @@ final class Erinnerungen
             self::abschliessen($id, 'uebersprungen', Kanaele::zustand($kanal)[1]);
             return false;
         }
-        if (!Kanaele::erreichbar($kunde, $kanal)) {
+        if (!Kanaele::erreichbar($kunde, $kanal) || ($kanal === 'email' && !filter_var($kunde['email'], FILTER_VALIDATE_EMAIL))) {
             self::abschliessen($id, 'uebersprungen', $kanal === 'email'
                 ? 'Für diesen Kunden ist keine E-Mail-Adresse hinterlegt.'
                 : 'Für diesen Kunden fehlt eine Telefonnummer mit Vorwahl.');
@@ -315,25 +342,17 @@ final class Erinnerungen
         [$ok, $grund] = Kanaele::senden($kunde, $kanal, $betreff, $text,
             ['kurz' => $kurz, 'parameter' => $parameter]);
 
+        $versuche = (int) $zeile['versuche'] + 1;
         if ($ok) {
-            self::abschliessen($id, 'gesendet', '');
+            self::abschliessen($id, 'gesendet', '', $versuche);
             return true;
         }
-
-        /*
-         * Ein misslungener Versand ist selten endgültig – ein Anbieter kann
-         * für eine Minute nicht erreichbar sein. Nach drei Anläufen ist es
-         * aber kein Aussetzer mehr, und dann muss es jemand erfahren.
-         */
-        $versuche = (int) $zeile['versuche'] + 1;
-        if ($versuche >= self::VERSUCHE) {
-            self::abschliessen($id, 'fehlgeschlagen', $grund, $versuche);
-            Notify::senden('booking', Kanaele::name($kanal) . '-Erinnerung nicht zugestellt',
-                Customers::name($kunde) . ' · ' . Util::datumZeit((string) $termin['start']) . ' · ' . $grund,
-                '/app/buchung.php?id=' . (int) $termin['id']);
-        } else {
-            Tenant::update('reminders', $id, ['versuche' => $versuche, 'grund' => $grund]);
-        }
+        // Der bisherige Transport unterscheidet keine sichere Ablehnung von einem
+        // verlorenen Empfangsbeleg. Im Zweifel zuerst den Postausgang abgleichen.
+        self::abschliessen($id, 'unklar', 'Zustellung prüfen. ' . mb_substr($grund,0,200), $versuche);
+        Notify::senden('booking', 'Zustellung der Erinnerung prüfen',
+            Customers::name($kunde) . ' · ' . Util::datumZeit($termin['start']),
+            '/app/buchung.php?id=' . (int) $termin['id']);
         return false;
     }
 
@@ -346,7 +365,7 @@ final class Erinnerungen
         if ($versuche > 0) {
             $daten['versuche'] = $versuche;
         }
-        Tenant::update('reminders', $id, $daten);
+        Tenant::updateWhere('reminders', $daten, "id=:i AND status='uebergabe'", ['i'=>$id]);
     }
 
     /**
@@ -474,6 +493,8 @@ final class Erinnerungen
     {
         return [
             'geplant'        => 'geplant',
+            'uebergabe'      => 'wird übergeben',
+            'unklar'         => 'Zustellung prüfen',
             'gesendet'       => 'versendet',
             'fehlgeschlagen' => 'nicht zugestellt',
             'uebersprungen'  => 'entfällt',
@@ -484,7 +505,7 @@ final class Erinnerungen
     public static function statusFarbe(string $status): string
     {
         return [
-            'geplant' => '', 'gesendet' => 'erfolg', 'fehlgeschlagen' => 'gefahr',
+            'unklar'=>'warnung', 'uebergabe'=>'info', 'geplant' => '', 'gesendet' => 'erfolg', 'fehlgeschlagen' => 'gefahr',
             'uebersprungen' => 'warnung', 'abgesagt' => '',
         ][$status] ?? '';
     }
