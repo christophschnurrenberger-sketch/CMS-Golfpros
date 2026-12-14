@@ -60,6 +60,16 @@ require __DIR__ . '/partials/kopf.php';
   <p class="hinweis hinweis--warnung">Bezahlt, Platz zu klären · <?= Util::h($problem['nummer']) ?>
     · <?= Util::h($problem['titel']) ?> · Bitte mit der Kursleitung abgleichen.</p>
 <?php endforeach; ?>
+<?php foreach (Tenant::all('orders','erstattet_cent>0',[],'id DESC') as $fall):
+    $saldo = (int) $fall['summe_cent'] - (int) $fall['erstattet_cent']; ?>
+  <div class="hinweis hinweis--warnung mb-4"><div class="hinweis__text">
+    <strong><?= $saldo ? 'Teilerstattung' : 'Vollständige Erstattung' ?> · <?= Util::h($fall['nummer']) ?></strong>
+    <p>Eingang <?= Util::h(Util::geld((int) $fall['summe_cent'], $fall['waehrung'])) ?> ·
+       Erstattet <?= Util::h(Util::geld((int) $fall['erstattet_cent'], $fall['waehrung'])) ?> ·
+       Verbleibender Zahlungssaldo <?= Util::h(Util::geld($saldo, $fall['waehrung'])) ?></p>
+    Bitte Beleg und erbrachte Leistungen abgleichen. Die Eingangsstatistik zeigt den ursprünglichen Betrag.
+  </div></div>
+<?php endforeach; ?>
 <?php if (!Stripe::eingerichtet()): ?>
   <div class="hinweis hinweis--warnung mb-4">
     <?= Icon::svg('alert', 17) ?>

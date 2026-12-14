@@ -17,7 +17,12 @@ try {
     $rg = Tenant::all('invoices');
     pruefe(count(array_unique(array_column($rg,'nummer'))) === 3 && array_sum(array_column($rg,'summe_cent')) === 10000,
         'Parallele Rechnungen behalten eindeutige Nummern und die Gesamtsumme');
+    $pdf = Belege::rechnung($id)->ausgabe();
+    $export = Invoices::buchungssaetze('2000-01-01','2100-01-01');
+    pruefe((int) round(array_sum(array_column($export,'brutto'))*100)===10000
+        && str_contains($pdf,'33,34'), 'PDF-Position und Summe im Buchhaltungsexport');
     Tenant::update('bookings',$buchungen[0],['preis_cent'=>1]);
+    pruefe($pdf === Belege::rechnung($id)->ausgabe(), 'Identisches PDF nach Preisänderung');
     pruefe(Tenant::one('invoice_items','invoice_id=:i',['i'=>$id])['summe_cent'] == 3334, 'Preisänderung lässt Rechnung unverändert');
     pruefe(Invoices::alsBezahlt($id,1000) && !Invoices::alsBezahlt($id,1000) && !Tenant::find('bookings',$buchungen[0])['bezahlt'],
         'Wiederholung einer Teilzahlung bleibt ohne Effekt auf offenen Termin');
@@ -31,6 +36,12 @@ try {
     Tenant::insert('users',['name'=>'Büro','rolle'=>'owner','email'=>'chef@example.invalid','passwort'=>Auth::hash($pw)]);
     $web = new PilotBrowser();
     $web->anmelden('chef@example.invalid',$pw);
+    foreach ($rg as $beleg) {
+        $text = number_format($beleg['summe_cent']/100,2,',','');
+        pruefe(str_contains($web->seite('/app/rechnung.php?id='.$beleg['id']),$text)
+            && str_contains(Belege::rechnung((int) $beleg['id'])->ausgabe(),$text),
+            'Gleicher Betrag in Rechnung und PDF · ' . $text);
+    }
     $bestellung = Commerce::bestellen([['titel'=>'Training','preis_cent'=>4500,'menge'=>1]],
         ['customer_id'=>$kunden[1],'zahlungsart'=>'ueberweisung']);
     $url = '/app/zahlungen.php';

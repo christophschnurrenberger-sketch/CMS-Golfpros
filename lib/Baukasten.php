@@ -29,6 +29,17 @@ final class Baukasten
     /* ================================================== Lesen === */
 
     /** @return array{0:array<string,mixed>|null,1:array<int,array<string,mixed>>} Seite und ihre Bausteine */
+    /** Die Versionsprüfung und die Änderung laufen gemeinsam in einer Transaktion. */
+    public static function reservieren(int $seiteId): ?int
+    {
+        $version = filter_var($_POST['version'] ?? null, FILTER_VALIDATE_INT);
+        if ($version === false || $version < 0) return null;
+        $zeilen = DB::query('UPDATE pages SET bau_version=bau_version+1
+             WHERE workspace_id=:w AND id=:i AND bau_version=:v',
+             ['w'=>Tenant::id(), 'i'=>$seiteId, 'v'=>$version])->rowCount();
+        return $zeilen === 1 ? $version + 1 : null;
+    }
+
     public static function laden(int $seiteId): array
     {
         $seite = $seiteId > 0 ? Tenant::find('pages', $seiteId) : null;

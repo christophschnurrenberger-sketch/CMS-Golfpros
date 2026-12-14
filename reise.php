@@ -462,10 +462,13 @@ foreach ($extras as $x) {
                   . $h(Trips::EXTRA_JE[$x['je']] ?? '') . '</span></th><td>' . $h(Util::geldKurz($x['preis_cent'], $w)) . '</td></tr>';
 }
 $zahlung = [];
-if ((int) $reise['anzahlung_cent'] > 0) {
+$prozent = (int) ($reise['anzahlung_prozent'] ?? 0);
+if ($prozent) {
+    $zahlung[] = 'Anzahlung ' . $prozent . ' % vom Gesamtpreis nach der Bestätigung.';
+} elseif ((int) $reise['anzahlung_cent'] > 0) {
     $zahlung[] = 'Anzahlung ' . Util::geldKurz((int) $reise['anzahlung_cent'], $w) . ' pro Person nach der Bestätigung.';
 }
-$zahlung[] = ((int) $reise['anzahlung_cent'] > 0 ? 'Restzahlung ' : 'Zahlung ')
+$zahlung[] = ($prozent || (int) $reise['anzahlung_cent'] > 0 ? 'Restzahlung ' : 'Zahlung ')
            . (int) $reise['restzahlung_tage'] . ' Tage vor der Abreise.';
 if ((int) $reise['mindest_teilnehmer'] > 0) {
     $zahlung[] = 'Die Reise findet ab ' . (int) $reise['mindest_teilnehmer'] . ' Teilnehmenden statt.';
@@ -642,7 +645,8 @@ $box = '<div class="reisebox">'
      . '</ul>'
      . ($buchbar || $vorschau
         ? '<a class="knopf knopf--voll" href="#buchen">' . $h($ctaText) . '</a>' : '')
-     . ((int) $reise['anzahlung_cent'] > 0
+     . ($prozent ? '<p class="reisebox__klein">Anzahlung ' . $prozent . ' % vom Gesamtpreis nach der Bestätigung</p>' : '')
+     . (!$prozent && (int) $reise['anzahlung_cent'] > 0
         ? '<p class="reisebox__klein">Anzahlung ' . $h(Util::geldKurz((int) $reise['anzahlung_cent'], $w)) . ' p. P. nach der Bestätigung</p>' : '')
      . '</div>';
 

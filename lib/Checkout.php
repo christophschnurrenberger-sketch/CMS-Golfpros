@@ -133,9 +133,25 @@ final class Checkout
             if (Tenant::count('checkout_events','ereignis=:e',['e'=>$nr])) return 'wiederholt';
             $zahlung = $obj['payment_intent'] ?? '';
             $ergebnis = 'offen';
+            $erstattet = null;
             if ($typ === 'charge.refunded') {
-                // Keine eigenmächtige Rückabwicklung teilweise verbrauchter Leistungen.
-                $ergebnis = 'erstattung_pruefen';
+                // Stripe meldet den kumulierten Betrag. Späte Meldungen dürfen ihn nicht zurücksetzen.
+                $betrag = $obj['amount_refunded'] ?? null;
+                $summe = (int) $order['summe_cent'];
+                if (($obj['object'] ?? '') !== 'charge' || $order['status'] !== 'bezahlt'
+                    || ($obj['amount'] ?? null) !== $summe || ($obj['currency'] ?? '') !== strtolower($order['waehrung'])
+                    || !is_int($betrag) || $betrag <= 0 || $betrag > $summe) {
+                    $ergebnis = 'abweichung';
+                } else {
+                    $erstattet = $betrag;
+                    if ($betrag <= (int) $order['erstattet_cent']) {
+                        $ergebnis = 'wiederholt';
+                    } else {
+                        // Rechnung, belegte Plätze und verbrauchte Leistungen bleiben bis zur Prüfung erhalten.
+                        Tenant::update('orders', $id, ['erstattet_cent'=>$betrag]);
+                        $ergebnis = $betrag === $summe ? 'erstattung_pruefen' : 'teilweise_erstattet';
+                    }
+                }
             } elseif (in_array($typ,['checkout.session.async_payment_failed','checkout.session.expired'],true)) {
                 if ($order['status'] === 'offen') self::freigeben($id);
                 $ergebnis = 'kein_eingang';
@@ -153,12 +169,12 @@ final class Checkout
                     $ergebnis = $aktuell['zahlung'] === $zahlung ? 'wiederholt' : 'abweichung';
                 }
             }
-            if (in_array($ergebnis,['erstattung_pruefen','abweichung'],true)) {
+            if (in_array($ergebnis,['erstattung_pruefen','teilweise_erstattet','abweichung'],true)) {
                 Notify::senden('payment', $ergebnis === 'abweichung' ? 'Zahlung abgleichen' : 'Erstattung prüfen',
                     'Bestellung ' . $order['nummer'], '/app/zahlungen.php');
             }
             Tenant::insert('checkout_events', ['ereignis'=>$nr,'order_id'=>$id,'typ'=>$typ,
-                'ergebnis'=>$ergebnis,'zeit_utc'=>gmdate('Y-m-d H:i:s')]);
+                'ergebnis'=>$ergebnis,'erstattet_cent'=>$erstattet,'zeit_utc'=>gmdate('Y-m-d H:i:s')]);
             return $ergebnis;
         });
     }

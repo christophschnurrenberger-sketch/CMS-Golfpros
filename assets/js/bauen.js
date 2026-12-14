@@ -115,11 +115,16 @@
     if (!(daten instanceof FormData)) {
       Object.keys(daten).forEach(k => { if (daten[k] !== undefined && daten[k] !== null) koerper.append(k, daten[k]); });
     }
+    if (pfad === '/app/bauen.php') koerper.set('version', bau.dataset.version);
     if (!koerper.has('_csrf')) koerper.append('_csrf', window.gpCsrf || '');
     return fetch(basis + pfad, { method: 'POST', body: koerper, keepalive: true, credentials: 'same-origin' })
       .catch(() => { throw new Error('Keine Verbindung zum Server.'); })
       .then(r => r.json().catch(() => ({ fehler: 'Unerwartete Antwort vom Server.' })).then(a => {
         if (!r.ok || !a || a.fehler) throw new Error((a && a.fehler) || 'Das hat nicht geklappt.');
+        if (Number.isInteger(a.version)) {
+          bau.dataset.version = String(a.version);
+          $$('input[name="version"]', bau).forEach(f => { f.value = a.version; });
+        }
         return a;
       }));
   };

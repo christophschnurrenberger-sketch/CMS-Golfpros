@@ -156,6 +156,10 @@ final class Events
             || !isset($e['preis_cent']) || $e['preis_cent'] < 0)) {
             throw new DomainException('Für die Gastbuchung bitte Treffpunkt, Preis und Stornobedingung angeben.');
         }
+        if (isset($daten['theorie_id']) && (int) $daten['theorie_id'] !== (int) ($alt['theorie_id'] ?? 0)
+            && (int) $daten['theorie_id'] !== 0 && !Theorie::verfuegbar((int) $daten['theorie_id'])) {
+            throw new DomainException('Bitte einen veröffentlichten, kostenfreien Theoriebaustein mit Text oder Aufgabe auswählen.');
+        }
         if (array_key_exists('folgeziele', $daten)) {
             $vorher = Util::ausJson((string) ($alt['folgeziele'] ?? ''), []);
             $ziele = array_values(array_unique(array_map('intval', $daten['folgeziele'])));
@@ -212,7 +216,7 @@ final class Events
         }
         $daten = self::kursdaten($daten, $alt, $id);
         $satz = array_intersect_key($daten, array_flip([
-            'kursrolle', 'folgeziele', 'buchungsweg', 'extern_url', 'storno', 'titel', 'art', 'beschreibung', 'bild', 'start', 'ende', 'location_id',
+            'theorie_id', 'kursrolle', 'folgeziele', 'buchungsweg', 'extern_url', 'storno', 'titel', 'art', 'beschreibung', 'bild', 'start', 'ende', 'location_id',
             'ort_text', 'kapazitaet', 'preis_cent', 'trainer_id', 'warteliste', 'status',
         ]));
         if (isset($daten['titel'])) {

@@ -49,6 +49,10 @@ if (App::istPost()) {
             }
         }
 
+        if ($datei && $datei['error'] === UPLOAD_ERR_OK && $pfad === '') {
+            App::melden('Datei konnte nicht gespeichert werden. Bitte Speicherplatz und Schreibrechte prüfen.', 'fehler');
+            App::weiter('/app/videos.php');
+        }
         $id = Videos::speichern([
             'customer_id' => App::postInt('customer_id'),
             'titel' => App::post('titel') ?: 'Schwungvideo',

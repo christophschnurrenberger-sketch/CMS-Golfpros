@@ -326,6 +326,10 @@ final class Website
         if ((string) ($seo['beschreibung'] ?? '') !== '') {
             $html .= '<meta name="description" content="' . Util::attr((string) $seo['beschreibung']) . '">';
         }
+        if (!empty($seo['index']) && !empty($seite['slug']) && (!empty($seite['id']) || !empty($seite['beitrag']))) {
+            $url = SEO::adresse(SEO::basis(), !empty($seite['startseite']) ? '' : $seite['slug'], !empty($seite['beitrag']));
+            $html .= '<link rel="canonical" href="' . Util::attr($url) . '">';
+        }
         if (empty($seo['index'])) {
             $html .= '<meta name="robots" content="noindex">';
         }

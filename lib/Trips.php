@@ -66,13 +66,17 @@ final class Trips
             'leistungen', 'nicht_enthalten', 'programm', 'bild', 'bilder', 'highlights',
             'hotel_sterne', 'hotel_text', 'hotel_bild', 'hotel_url', 'golfplaetze',
             'start', 'ende', 'naechte', 'anreise', 'abflug_ort',
-            'preis_cent', 'ez_zuschlag_cent', 'anzahlung_cent', 'preis_nichtgolfer_cent',
+            'preis_cent', 'ez_zuschlag_cent', 'anzahlung_cent', 'anzahlung_prozent', 'preis_nichtgolfer_cent',
             'fruehbucher_bis', 'fruehbucher_rabatt_cent', 'extras', 'restzahlung_tage', 'hinweise',
             'plaetze', 'mindest_teilnehmer', 'trainer_id', 'warteliste', 'status',
         ]));
 
         if (isset($satz['status']) && !isset(self::STATUS[(string) $satz['status']])) {
             $satz['status'] = 'geplant';
+        }
+        if (isset($satz['anzahlung_prozent'])) {
+            $satz['anzahlung_prozent'] = max(0, min(100, (int) $satz['anzahlung_prozent']));
+            if ($satz['anzahlung_prozent']) $satz['anzahlung_cent'] = 0;
         }
         if (isset($satz['hotel_sterne'])) {
             $satz['hotel_sterne'] = max(0, min(5, (int) $satz['hotel_sterne']));
@@ -456,7 +460,9 @@ final class Trips
         }
 
         $summe = max(0, array_sum(array_map(static fn ($p) => $p[3], $posten)));
-        $anzahlung = (int) $reise['anzahlung_cent'] > 0 ? min($summe, $n * (int) $reise['anzahlung_cent']) : 0;
+        $prozent = max(0, min(100, (int) ($reise['anzahlung_prozent'] ?? 0)));
+        $anzahlung = $prozent ? intdiv($summe * $prozent + 50, 100)
+            : min($summe, $n * max(0, (int) $reise['anzahlung_cent']));
 
         $heute = date('Y-m-d', $zeit ?? time());
         $faellig = date('Y-m-d', strtotime(substr((string) $reise['start'], 0, 10) . ' -'

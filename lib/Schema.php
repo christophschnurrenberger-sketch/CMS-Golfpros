@@ -62,7 +62,7 @@ final class Schema
      *      Frühbucher, Nichtgolfer, Zusatzleistungen; Buchungen für mehrere
      *      Reisende mit Anzahlung und Restzahlung
      */
-    public const VERSION = 18; // Erinnerungen mit Terminbezug und Übergabestatus
+    public const VERSION = 19; // Redaktionsstand, Zustellliste, Theorie und Reisekonditionen
 
     public static function migrate(): void
     {
@@ -99,7 +99,10 @@ final class Schema
     {
         // Additiv für Neuinstallation und Upgrade. NULL bedeutet unbekannt, nie kostenlos.
         foreach ([
+            'pages' => ['bau_version' => '%INT% NOT NULL DEFAULT 0'],
+            'trips' => ['anzahlung_prozent' => '%INT% NOT NULL DEFAULT 0'],
             'events' => [
+                'theorie_id' => '%INT% NOT NULL DEFAULT 0',
                 'kursrolle' => '%STR(24)% NOT NULL DEFAULT "neutral"',
                 'folge_regel' => '%STR(24)% NOT NULL DEFAULT "pilot-30-v1"',
                 'folgeziele' => '%TEXT%', 'buchungsweg' => '%STR(16)% NOT NULL DEFAULT "intern"',
@@ -110,8 +113,17 @@ final class Schema
                 'fehlt' => '%INT% NOT NULL DEFAULT 0', 'erfasst_von' => '%INT% NOT NULL DEFAULT 0',
                 'bestaetigt_am' => '%DT%',
             ],
+            'course_enrollments' => ['praesenz' => '%INT% NOT NULL DEFAULT 0'],
+            'automation_runs' => ['booking_id'=>'%INT% NOT NULL DEFAULT 0', 'termin_start'=>'%DT%',
+                'anlass'=>'%STR(64)% NOT NULL DEFAULT ""'],
+            'campaigns' => ['versand_start' => '%DT%'],
             'reminders' => ['termin_start' => '%DT%', 'uebergabe_utc' => '%DT%'],
-            'video_analyses' => ['privat' => '%TEXT%'],
+            'video_analyses' => ['privat'=>'%TEXT%', 'marker_ms'=>'%INT% NOT NULL DEFAULT 0',
+                'uebung_id'=>'%INT% NOT NULL DEFAULT 0','uebung_text'=>'%TEXT%'],
+            'customers' => ['hcp_stand'=>'%STR(10)% NOT NULL DEFAULT ""'],
+            'performance_entries' => ['import_hash'=>'%STR(64)%', 'hcp_alt'=>'%STR(16)%'],
+            'orders' => ['erstattet_cent'=>'%INT% NOT NULL DEFAULT 0'],
+            'checkout_events' => ['erstattet_cent'=>'%INT%'],
             'consents' => ['anmeldung_id' => '%INT% NOT NULL DEFAULT 0', 'adress_hash' => '%STR(64)%'],
             'order_items' => ['produktart' => '%STR(32)%', 'produktbezug' => '%INT%', 'event_id' => '%INT%', 'platzstatus' => '%STR(24)% NOT NULL DEFAULT ""'],
         ] as $tabelle => $felder) {
@@ -1620,6 +1632,12 @@ final class Schema
                 erstellt %DT%
             )%ENGINE%',
 
+            'CREATE TABLE IF NOT EXISTS campaign_deliveries (
+                id %PK%, workspace_id %INT% NOT NULL, campaign_id %INT% NOT NULL,
+                customer_id %INT% NOT NULL, adresse_hash %STR(64)% NOT NULL,
+                status %STR(24)% NOT NULL DEFAULT "offen", erstellt %DT%, versucht %DT%,
+                UNIQUE (workspace_id, campaign_id, customer_id)
+            )%ENGINE%',
             'CREATE TABLE IF NOT EXISTS campaigns (
                 id %PK%,
                 workspace_id %INT% NOT NULL,
@@ -2077,6 +2095,7 @@ final class Schema
             'automations' => ['workspace_id'],
             'automation_steps' => ['automation_id'],
             'automation_runs' => ['workspace_id', 'automation_id'],
+            'campaign_deliveries' => ['workspace_id','campaign_id','status'],
             'campaigns' => ['workspace_id', 'status'],
             'forms' => ['workspace_id'],
             'pages' => ['workspace_id', 'slug', 'parent_id'],

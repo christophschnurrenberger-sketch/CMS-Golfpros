@@ -39,7 +39,7 @@ if ($beitragSlug !== '') {
 
         $seo = Util::ausJson((string) $beitrag['seo'], []);
         $pseudoSeite = [
-            'id' => 0, 'titel' => (string) $beitrag['titel'], 'slug' => (string) $beitrag['slug'],
+            'id' => 0, 'beitrag'=>true, 'titel' => (string) $beitrag['titel'], 'slug' => (string) $beitrag['slug'],
             'startseite' => 0,
             'seo' => Util::json([
                 'titel' => (string) ($seo['titel'] ?? $beitrag['titel']),

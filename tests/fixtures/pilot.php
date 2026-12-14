@@ -117,7 +117,9 @@ function parallel(int $id, array $werte, string $aktion): array
         if (!fgets(STDIN)) exit(2);
         $id = (int) $argv[2];
         $wert = (int) $argv[3];
-        if ($argv[4] === 'erinnern') {
+        if ($argv[4] === 'automatik') {
+            echo json_encode(Automations::laufen());
+        } elseif ($argv[4] === 'erinnern') {
             echo json_encode(Erinnerungen::versenden());
         } elseif ($argv[4] === 'beleg') {
             echo json_encode(Invoices::ausTerminen([$wert]));

@@ -70,7 +70,9 @@ final class Plattformzahlen
     {
         return DB::all("SELECT a.* FROM abos a JOIN workspaces w ON w.id = a.workspace_id
                         WHERE " . self::ECHT . " AND a.status != 'beendet'
-                        AND a.id = (SELECT MAX(a2.id) FROM abos a2 WHERE a2.workspace_id = a.workspace_id AND a2.status != 'beendet')");
+                        AND a.id = (SELECT MAX(a2.id) FROM abos a2 WHERE a2.workspace_id = a.workspace_id AND a2.status IN ('aktiv','test','gekuendigt')
+                            AND (a2.beginn IS NULL OR a2.beginn<=:t) AND (a2.ende IS NULL OR a2.ende>:e))",
+            ['t'=>Util::jetzt(), 'e'=>Util::jetzt()]);
     }
 
     /**

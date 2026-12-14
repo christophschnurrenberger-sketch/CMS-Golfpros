@@ -104,6 +104,7 @@ final class Demo
             self::videos();
             self::kurse();
             self::events();
+            self::schnuppergruppe();
             self::reisen();
             self::leads();
             self::inhalte();
@@ -1012,6 +1013,48 @@ final class Demo
                     'abgeschlossen' => date('Y-m-d H:i:s', strtotime('-' . mt_rand(1, 100) . ' days')),
                 ]);
             }
+        }
+    }
+
+    /** Historisches Beispiel mit zwei Zahlungen, einer offenen Buchung und einer Erstattung. */
+    private static function schnuppergruppe(): void
+    {
+        $kurs = ['kursrolle'=>'platzreife','status'=>'abgeschlossen','kapazitaet'=>8,
+            'ort_text'=>'Clubhaus','start'=>date('Y-m-d 10:00:00',strtotime('-8 days')),
+            'ende'=>date('Y-m-d 16:00:00',strtotime('-8 days'))];
+        $intern = Tenant::insert('events', ['titel'=>'S1 · Platzreife am Clubhaus','slug'=>'s1-platzreife',
+            'preis_cent'=>29900,'buchungsweg'=>'vorort'] + $kurs);
+        $extern = Tenant::insert('events', ['titel'=>'S1 · Platzreife beim Partner','slug'=>'s1-partner',
+            'preis_cent'=>39900,'buchungsweg'=>'extern','extern_url'=>'https://partner.example.invalid/'] + $kurs);
+        $start = date('Y-m-d 10:00:00',strtotime('-40 days'));
+        $zeit = date('Y-m-d 12:00:00',strtotime('-39 days'));
+        $id = Tenant::insert('events',['titel'=>'S1 · Schnupperkurs mit Folgebuchungen','slug'=>'s1-schnupperkurs',
+            'start'=>$start,'ende'=>date('Y-m-d 12:00:00',strtotime('-40 days')),'kursrolle'=>'schnupperkurs',
+            'folgeziele'=>Util::json([$intern,$extern]),'preis_cent'=>3900,'ort_text'=>'Driving Range',
+            'status'=>'abgeschlossen','kapazitaet'=>8,'buchungsweg'=>'vorort']);
+        foreach (array_slice(self::$kunden,0,9) as $i=>$kunde) {
+            $k = $kunde['id'];
+            $quelle = Tenant::insert('event_registrations', ['event_id'=>$id,'customer_id'=>$k,'preis_cent'=>3900,
+                'status'=>$i === 8 ? 'warteliste' : 'angemeldet','eingecheckt'=>$i<6 ? $start : null,'waehrung'=>'EUR']);
+            if ($i === 1) {
+                Tenant::insert('event_nachweise',['customer_id'=>$k,'quelle_id'=>$quelle,'ziel_id'=>$extern,
+                    'art'=>'extern','referenz'=>'DEMO-S1-EXTERN','gebucht_am'=>$zeit,'bezahlt_am'=>$zeit,
+                    'betrag_cent'=>39900,'soll_cent'=>39900,'waehrung'=>'EUR','status'=>'bezahlt','user_id'=>self::$trainer['owner']]);
+            }
+            if (!in_array($i,[0,2,3],true)) continue;
+            $order = 0;
+            if ($i !== 2) {
+                $status = $i === 3 ? 'erstattet' : 'bezahlt';
+                $order = Tenant::insert('orders',['customer_id'=>$k,'nummer'=>'DEMO-S1-'.$i,'summe_cent'=>29900,
+                    'status'=>$status,'bezahlt_am'=>$zeit,'erstellt'=>$zeit]);
+                Tenant::insert('order_items',['order_id'=>$order,'event_id'=>$intern,'summe_cent'=>29900,
+                    'titel'=>'S1 · Platzreife am Clubhaus','platzstatus'=>'bestaetigt']);
+                Tenant::insert('payments',['order_id'=>$order,'customer_id'=>$k,'betrag_cent'=>29900,
+                    'extern_id'=>'DEMO-S1-'.$i,'status'=>$status,'erstellt'=>$zeit]);
+            }
+            Tenant::insert('event_registrations',['event_id'=>$intern,'customer_id'=>$k,'quelle_id'=>$quelle,
+                'status'=>$i===3 ? 'abgesagt' : 'angemeldet','order_id'=>$order,'bezahlt'=>(int) ($i===0),
+                'bestaetigt_am'=>$zeit,'preis_cent'=>29900,'waehrung'=>'EUR']);
         }
     }
 

@@ -60,9 +60,11 @@ try {
     if (!is_dir($privat)) mkdir($privat, 0700, true);
     $datei = $privat . '/' . $name;
     file_put_contents($datei, 'TESTVIDEO');
-    $video = Tenant::insert('videos', ['customer_id'=>$kunden[0], 'datei'=>'data/privat/' . $name]);
+    $bild = $datei . '.jpg';
+    file_put_contents($bild,'TESTBILD');
+    $video = Tenant::insert('videos', ['vorschau'=>'data/privat/'.$name.'.jpg','customer_id'=>$kunden[0], 'datei'=>'data/privat/' . $name]);
     $analyse = Videos::analyseSpeichern(['video_id'=>$video, 'customer_id'=>$kunden[0], 'pro_analyse'=>'Sichtbarer Tipp',
-        'privat'=>'Nur intern', 'ai_analyse'=>'Interner Vorschlag']);
+        'marker_ms'=>1250, 'uebung_id'=>$uebung, 'privat'=>'Nur intern', 'ai_analyse'=>'Interner Vorschlag']);
     $abruf = '/datei.php?art=video&id=' . $video;
     pruefe($a->seite($abruf) !== 'TESTVIDEO' && $a->status === 404, 'Videoentwurf bleibt privat');
     $seite = '/app/videoanalyse.php?analyse=' . $analyse;
@@ -72,13 +74,18 @@ try {
     pruefe(str_contains($inhalt,'Sichtbarer Tipp') && !str_contains($inhalt,'Nur intern') && !str_contains($inhalt,'Interner Vorschlag')
         && $a->seite($abruf) === 'TESTVIDEO', 'Freigabe zeigt Video und freigegebenen Text');
     pruefe($b->seite($abruf) !== 'TESTVIDEO' && $b->status === 404, 'Andere Person trotz gemeinsamer Mailadresse ausgeschlossen');
+    $poster = $abruf . '&vorschau=1';
+    pruefe($a->seite($poster)==='TESTBILD' && $b->seite($poster)!=='TESTBILD' && str_contains($inhalt,'#t=1.25')
+        && str_contains($inhalt,'Geänderte Vorlage'), 'Vorschaubild, Zeitmarker und freigegebene Übung');
     $web->seite($seite, ['aktion'=>'widerrufen']);
+    pruefe($a->seite($poster)!=='TESTBILD' && $a->status === 404,'Widerruf sperrt Vorschau');
     pruefe($a->seite($abruf) !== 'TESTVIDEO' && $a->status === 404
         && !str_contains($a->seite($ziel),'Sichtbarer Tipp'), 'Widerruf sperrt Datei und Portalansicht');
     Tenant::einstellungSetzen('module', ['bookings']);
     pruefe(!str_contains($a->seite($ziel), 'Zehn Putts'), 'Entzogenes Trainingsmodul wirkt auch bei Direktaufruf');
     pruefe(!is_file($ordner . '/fehler.log'), 'Serverlog ohne Warnungen');
 } finally {
+    if (isset($bild) && is_file($bild)) unlink($bild);
     if (isset($datei) && is_file($datei)) unlink($datei);
     proc_terminate($server);
     proc_close($server);

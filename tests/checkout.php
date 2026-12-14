@@ -50,6 +50,17 @@ try {
     pruefe($rg && Tenant::count('invoices') === 1 && Tenant::one('payments','order_id=:o',['o'=>$kauf])['invoice_id'] == $rg['id'], 'Genau ein verknüpfter Beleg');
     pruefe(Tenant::count('customer_packages') === 1 && Tenant::one('customer_packages','order_id=:o',['o'=>$kauf])['package_id'] == $vorlage, 'Bestelltes Paket trotz späterer Produktänderung');
     pruefe(Tenant::count('notifications', "kategorie='payment' AND titel LIKE 'Zahlung eingegangen%'") === 1, 'Genau ein Zahlungshinweis');
+    foreach ([[1000,'eur',1000],[2000,'usd',1000],[5000,'eur',1000],[3900,'eur',3900],[2000,'eur',3900]] as $i=>[$wert,$waehrung,$soll]) {
+        $fall = meldung($kauf, 'refund_'.$i, ['object'=>'charge','amount'=>3900,'amount_refunded'=>$wert,
+            'currency'=>$waehrung], 'charge.refunded');
+        zustellen($fall);
+        zustellen($fall);
+        $auftrag = Tenant::find('orders',$kauf);
+        pruefe((int) $auftrag['erstattet_cent'] === $soll && $auftrag['summe_cent']-$auftrag['erstattet_cent'] === 3900-$soll
+            && Tenant::count('invoices') === 1 && Tenant::count('payments') === 1, 'Erstattung und Saldo · Fall ' . $i);
+    }
+    pruefe(Tenant::count('checkout_events',"ergebnis='teilweise_erstattet'") === 1
+        && Tenant::count('checkout_events',"ergebnis='erstattung_pruefen'") === 1, 'Teil- und Vollerstattung getrennt protokolliert');
     $event = kurs(['kapazitaet'=>1]);
     $angebot = Tenant::insert('products', ['art'=>'event','ref_id'=>$event]);
     $a = kaufen($kunden[2], $angebot);

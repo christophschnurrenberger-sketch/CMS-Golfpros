@@ -188,7 +188,11 @@ final class Training
         $id = Tenant::insert('performance_entries', $satz);
 
         if (!empty($satz['hcp'])) {
-            Tenant::update('customers', $kundeId, ['hcp' => (string) $satz['hcp']]);
+            $kunde = Tenant::find('customers', $kundeId);
+            if ($kunde && Handicap::stand($kunde) <= $satz['datum']) {
+                Tenant::updateWhere('customers', ['hcp'=>(string) $satz['hcp'], 'hcp_stand'=>$satz['datum']],
+                    'id=:i AND hcp_stand<=:tag', ['i'=>$kundeId,'tag'=>$satz['datum']]);
+            }
         }
         Customers::aktivitaet($kundeId);
         Gamification::punkte($kundeId, 10, 'Runde erfasst');
@@ -212,8 +216,10 @@ final class Training
         $labels = [];
         $werte  = [];
         foreach ($zeilen as $z) {
+            $hcp = Util::hcpNormal($z['hcp']);
+            if ($metrik === 'hcp' && ($hcp === 'PR' || $hcp === '')) continue;
             $labels[] = Util::datum((string) $z['datum'], false);
-            $werte[]  = $metrik === 'hcp' ? Util::zahlAus((string) $z['hcp']) : (float) $z[$metrik];
+            $werte[] = $metrik === 'hcp' ? (str_starts_with($hcp,'+') ? -(float) $hcp : (float) $hcp) : (float) $z[$metrik];
         }
         return ['labels' => $labels, 'werte' => $werte];
     }

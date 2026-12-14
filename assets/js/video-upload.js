@@ -14,6 +14,28 @@
     meldung.textContent = fehler;
     return !fehler;
   };
-  feld.addEventListener('change', pruefen);
-  feld.form.addEventListener('submit', event => { if (!pruefen()) event.preventDefault(); });
+  let bereit = true;
+  feld.addEventListener('change', () => {
+    bereit = false;
+    if (!pruefen()) return;
+    const datei = feld.files[0];
+    if (!datei) { bereit = true; return; }
+    const test = document.createElement('video');
+    const url = URL.createObjectURL(datei);
+    meldung.textContent = 'Wiedergabe wird geprüft …';
+    test.preload = 'metadata';
+    const fertig = ok => {
+      clearTimeout(timer);
+      test.onloadedmetadata = test.onerror = null;
+      URL.revokeObjectURL(url);
+      if (feld.files[0] !== datei) return;
+      bereit = ok;
+      meldung.textContent = ok ? '' : 'Das Video ist hier nicht abspielbar. Bitte eine andere Datei wählen. Die Eingaben bleiben erhalten.';
+    };
+    const timer = setTimeout(() => fertig(false), 15000);
+    test.onloadedmetadata = () => fertig(test.videoWidth > 0 && test.videoHeight > 0);
+    test.onerror = () => fertig(false);
+    test.src = url;
+  });
+  feld.form.addEventListener('submit', event => { if (!bereit || !pruefen()) event.preventDefault(); });
 })();

@@ -62,20 +62,23 @@ final class Courses
         return Tenant::count('course_lessons', 'course_id = :c', ['c' => $courseId]);
     }
 
-    public static function einschreiben(int $courseId, int $kundeId, int $orderId = 0): int
+    public static function einschreiben(int $courseId, int $kundeId, int $orderId = 0, bool $praesenz = false): int
     {
         $vorhanden = Tenant::one('course_enrollments', 'course_id = :c AND customer_id = :k',
             ['c' => $courseId, 'k' => $kundeId]);
         if ($vorhanden) {
+            if (!$praesenz && $vorhanden['praesenz']) {
+                Tenant::update('course_enrollments', (int) $vorhanden['id'], ['praesenz'=>0,'order_id'=>$orderId]);
+            }
             return (int) $vorhanden['id'];
         }
         $id = Tenant::insert('course_enrollments', [
             'course_id' => $courseId, 'customer_id' => $kundeId, 'order_id' => $orderId,
-            'begonnen' => null, 'fortschritt' => 0,
+            'begonnen' => null, 'fortschritt' => 0, 'praesenz'=>(int) $praesenz,
         ]);
         $kurs  = Tenant::find('courses', $courseId);
         $kunde = Tenant::find('customers', $kundeId);
-        if ($kunde && (string) $kunde['email'] !== '') {
+        if (!$praesenz && $kunde && (string) $kunde['email'] !== '') {
             Mail::anKunden($kunde, 'Dein Kurs ist freigeschaltet',
                 "Hallo " . $kunde['vorname'] . ",\n\n"
                 . "der Kurs \"" . ($kurs['titel'] ?? '') . "\" steht ab sofort für dich bereit.\n\n"
@@ -86,6 +89,20 @@ final class Courses
     }
 
     public static function lektionAbschliessen(int $enrollmentId, int $lessonId, int $punkte = 0): void
+    {
+        DB::mitSperrversuch(static function () use ($enrollmentId, $lessonId, $punkte) {
+            DB::query('UPDATE course_enrollments SET fortschritt=fortschritt WHERE workspace_id=:w AND id=:i',
+                ['w'=>Tenant::id(), 'i'=>$enrollmentId]);
+            $teilnahme = Tenant::find('course_enrollments', $enrollmentId);
+            $lektion = Tenant::find('course_lessons', $lessonId);
+            if (!$teilnahme || !$lektion || (int) $teilnahme['course_id'] !== (int) $lektion['course_id']) {
+                throw new DomainException('Diese Lektion gehört nicht zur Einschreibung.');
+            }
+            self::abschliessen($enrollmentId, $lessonId, $punkte);
+        });
+    }
+
+    private static function abschliessen(int $enrollmentId, int $lessonId, int $punkte): void
     {
         $schon = Tenant::count('lesson_progress', 'enrollment_id = :e AND lesson_id = :l',
             ['e' => $enrollmentId, 'l' => $lessonId]);
@@ -108,7 +125,9 @@ final class Courses
         if ($gesamt === 0) {
             return 0;
         }
-        $fertig = Tenant::count('lesson_progress', 'enrollment_id = :e', ['e' => $enrollmentId]);
+        $fertig = DB::int('SELECT COUNT(DISTINCT p.lesson_id) FROM lesson_progress p JOIN course_lessons l
+            ON l.id=p.lesson_id AND l.workspace_id=p.workspace_id WHERE p.workspace_id=:w AND p.enrollment_id=:e
+            AND l.course_id=:c', ['w'=>Tenant::id(),'e'=>$enrollmentId,'c'=>$e['course_id']]);
         $prozent = (int) round($fertig / $gesamt * 100);
 
         $satz = ['fortschritt' => $prozent];
@@ -118,7 +137,7 @@ final class Courses
         if ($prozent >= 100 && $e['abgeschlossen'] === null) {
             $satz['abgeschlossen'] = Util::jetzt();
             $kurs = Tenant::find('courses', (int) $e['course_id']);
-            if ($kurs && (int) $kurs['zertifikat'] === 1) {
+            if (!$e['praesenz'] && $kurs && (int) $kurs['zertifikat'] === 1) {
                 $satz['zertifikat_code'] = 'Z-' . Util::code(10);
             }
             Gamification::punkte((int) $e['customer_id'], 200, 'Kurs abgeschlossen');

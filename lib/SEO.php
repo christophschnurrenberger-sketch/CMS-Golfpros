@@ -18,7 +18,7 @@ final class SEO
         $seiten = Pages::alle();
 
         foreach ($seiten as $seite) {
-            if ((string) $seite['status'] !== 'veroeffentlicht') {
+            if ((string) $seite['status'] !== 'veroeffentlicht' || empty(Pages::seo($seite)['index'])) {
                 continue;
             }
             $seo = Pages::seo($seite);
@@ -142,21 +142,36 @@ final class SEO
         return ['score' => $score, 'pruefungen' => $pruefungen];
     }
 
+    /** Auf der zentralen Domain gehören Schul- und Seitenkennung in getrennte Parameter. */
+    public static function adresse(string $basis, string $slug, bool $beitrag = false): string
+    {
+        if ($slug === '') return $basis;
+        $pfad = str_contains($basis, '?') ? ($beitrag ? '&beitrag=' : '&s=') : ($beitrag ? '/blog/' : '/');
+        return $basis . $pfad . rawurlencode($slug);
+    }
+
+    public static function basis(): string
+    {
+        $schule = Tenant::workspace();
+        return !empty($schule['domain']) ? 'https://' . rtrim($schule['domain'], '/')
+            : App::absolut('/site.php?w=' . rawurlencode($schule['slug']));
+    }
+
     /** sitemap.xml für die veröffentlichte Website. */
     public static function sitemap(string $basis): string
     {
         $xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n"
              . '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . "\n";
         foreach (Pages::alle() as $seite) {
-            if ((string) $seite['status'] !== 'veroeffentlicht') {
+            if ((string) $seite['status'] !== 'veroeffentlicht' || empty(Pages::seo($seite)['index'])) {
                 continue;
             }
-            $xml .= '  <url><loc>' . Util::h($basis . ((int) $seite['startseite'] === 1 ? '' : '/' . $seite['slug']))
+            $xml .= '  <url><loc>' . Util::h(self::adresse($basis, (int) $seite['startseite'] === 1 ? '' : $seite['slug']))
                   . '</loc><lastmod>' . date('Y-m-d', strtotime((string) ($seite['geaendert'] ?: 'now'))) . '</lastmod>'
                   . '<priority>' . ((int) $seite['startseite'] === 1 ? '1.0' : '0.8') . '</priority></url>' . "\n";
         }
         foreach (Tenant::all('posts', "status = 'veroeffentlicht'", [], 'veroeffentlicht DESC') as $b) {
-            $xml .= '  <url><loc>' . Util::h($basis . '/blog/' . $b['slug']) . '</loc><lastmod>'
+            $xml .= '  <url><loc>' . Util::h(self::adresse($basis, $b['slug'], true)) . '</loc><lastmod>'
                   . date('Y-m-d', strtotime((string) ($b['veroeffentlicht'] ?: 'now'))) . '</lastmod>'
                   . '<priority>0.6</priority></url>' . "\n";
         }

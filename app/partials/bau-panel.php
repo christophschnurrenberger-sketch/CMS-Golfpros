@@ -46,6 +46,7 @@ if ($bauBlock !== null):
 
     <form method="post" action="<?= Util::attr($bpZiel) ?>" class="bau-panel__form" data-block-form>
       <?= Auth::csrfFeld() ?>
+          <input type="hidden" name="version" value="<?= (int) $bauSeite['bau_version'] ?>">
       <input type="hidden" name="aktion" value="block_speichern">
       <input type="hidden" name="block_id" value="<?= Util::attr($bpBlock) ?>">
 
@@ -204,6 +205,7 @@ if ($bauBlock !== null):
         <form method="post" action="<?= Util::attr($bpZiel) ?>" id="<?= $fId ?>" hidden
               <?= $fAktion === 'block_weg' ? 'data-bestaetigen="Diesen Baustein entfernen?"' : '' ?>>
           <?= Auth::csrfFeld() ?>
+          <input type="hidden" name="version" value="<?= (int) $bauSeite['bau_version'] ?>">
           <input type="hidden" name="aktion" value="<?= $fAktion ?>">
           <input type="hidden" name="block_id" value="<?= Util::attr($bpBlock) ?>">
           <?php if ($fRichtung !== ''): ?><input type="hidden" name="richtung" value="<?= $fRichtung ?>"><?php endif; ?>
@@ -224,6 +226,7 @@ if ($bauBlock !== null):
     </div>
     <form method="post" action="<?= Util::attr($bpZiel) ?>" class="bau-panel__form">
       <?= Auth::csrfFeld() ?>
+          <input type="hidden" name="version" value="<?= (int) $bauSeite['bau_version'] ?>">
       <input type="hidden" name="aktion" value="seite_speichern">
       <div class="bau-panel__felder">
         <div class="feld"><label class="feld__label" for="s-titel">Titel</label>
@@ -304,11 +307,13 @@ if ($bauBlock !== null):
         <?php if ((int) $bauSeite['startseite'] === 0): ?>
           <form method="post" action="<?= Util::attr($bpZiel) ?>" class="mb-2">
             <?= Auth::csrfFeld() ?>
+          <input type="hidden" name="version" value="<?= (int) $bauSeite['bau_version'] ?>">
             <input type="hidden" name="aktion" value="startseite">
             <button class="btn btn--voll btn--klein" type="submit"><?= Icon::svg('home', 14) ?> Zur Startseite machen</button>
           </form>
           <form method="post" action="<?= Util::attr($bpZiel) ?>" data-bestaetigen="Diese Seite löschen?">
             <?= Auth::csrfFeld() ?>
+          <input type="hidden" name="version" value="<?= (int) $bauSeite['bau_version'] ?>">
             <input type="hidden" name="aktion" value="loeschen">
             <button class="btn btn--voll btn--klein btn--gefahr-text" type="submit"><?= Icon::svg('trash', 14) ?> Seite löschen</button>
           </form>

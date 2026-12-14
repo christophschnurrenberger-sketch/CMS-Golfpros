@@ -118,6 +118,7 @@ if (App::istPost()) {
             'preis_cent'       => Util::centAus(App::post('preis')),
             'ez_zuschlag_cent' => Util::centAus(App::post('ez_zuschlag')),
             'preis_nichtgolfer_cent' => Util::centAus(App::post('preis_nichtgolfer')),
+            'anzahlung_prozent'=> App::postInt('anzahlung_prozent'),
             'anzahlung_cent'   => Util::centAus(App::post('anzahlung')),
             'restzahlung_tage' => max(0, min(180, App::postInt('restzahlung_tage', 30))),
             'fruehbucher_bis'  => preg_match('/^\d{4}-\d{2}-\d{2}$/', $fruehBis) ? $fruehBis . ' 00:00:00' : null,
@@ -532,7 +533,10 @@ $zeilenKnoepfe = static function () use ($darf): string {
             <div class="feld-reihe feld-reihe--2">
               <div class="feld"><label class="feld__label" for="t-ez">Einzelzimmerzuschlag</label>
                 <div class="eingabe-gruppe"><input class="eingabe" id="t-ez" name="ez_zuschlag" value="<?= $geld((int) $reise['ez_zuschlag_cent']) ?>"<?= $ro ?>><span class="eingabe-gruppe__anhang"><?= $w ?></span></div></div>
-              <div class="feld"><label class="feld__label" for="t-anzahlung">Anzahlung</label>
+              <div class="feld"><label class="feld__label" for="t-prozent">Anzahlung vom Gesamtpreis (%)</label>
+                <input type="number" min="0" max="100" step="1" class="eingabe" id="t-prozent" name="anzahlung_prozent" value="<?= (int) ($reise['anzahlung_prozent'] ?? 0) ?>"<?= $ro ?>>
+                <small>Bei 0 % gilt der Festbetrag pro Person. Bereits gebuchte Beträge bleiben erhalten.</small></div>
+              <div class="feld"><label class="feld__label" for="t-anzahlung">Festbetrag pro Person</label>
                 <div class="eingabe-gruppe"><input class="eingabe" id="t-anzahlung" name="anzahlung" placeholder="keine" value="<?= $geld((int) $reise['anzahlung_cent']) ?>"<?= $ro ?>><span class="eingabe-gruppe__anhang"><?= $w ?></span></div></div>
             </div>
             <div class="feld"><label class="feld__label" for="t-rest">Restzahlung fällig</label>

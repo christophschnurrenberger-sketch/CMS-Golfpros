@@ -77,85 +77,92 @@ if (App::istPost()) {
     $blockId = App::post('block_id');
     $zurueck = '/app/seite.php?id=' . $id;
 
-    if ($aktion === 'block_hinzu') {
-        [$neu, $grund] = Baukasten::hinzufuegen($id, App::post('typ'), App::post('nach'));
-        if ($neu === null) {
-            App::melden($grund, 'fehler');
-            App::weiter($zurueck);
+    $ziel = DB::mitSperrversuch(static function () use ($id, $seite, $bloecke, $aktion, $blockId, $zurueck, $gewaehlt) {
+        if (Baukasten::reservieren($id) === null) {
+            App::melden('Jemand hat die Seite geändert. Dein Stand wurde nicht gespeichert. Bitte vergleiche die Änderungen.', 'warnung');
+            return $zurueck;
         }
-        App::weiter($zurueck . '&block=' . rawurlencode((string) $neu['id']));
-    }
-
-    if ($aktion === 'block_speichern') {
-        $i = Baukasten::stelle($bloecke, $blockId);
-        if ($i !== null) {
-            Baukasten::datenSetzen($id, $blockId, Baukasten::datenAusFormular((string) $bloecke[$i]['typ']));
-            App::melden('Baustein gespeichert.');
-        }
-        App::weiter($zurueck . '&block=' . rawurlencode($blockId));
-    }
-
-    if ($aktion === 'block_weg') {
-        Baukasten::entfernen($id, $blockId);
-        App::melden('Baustein entfernt.');
-        App::weiter($zurueck);
-    }
-
-    if ($aktion === 'block_kopie') {
-        $kopie = Baukasten::kopieren($id, $blockId);
-        App::weiter($zurueck . ($kopie !== null ? '&block=' . rawurlencode((string) $kopie['id']) : ''));
-    }
-
-    if ($aktion === 'block_schieben') {
-        Baukasten::schieben($id, $blockId, App::post('richtung') === 'hoch' ? -1 : 1);
-        App::weiter($zurueck . '&block=' . rawurlencode($blockId));
-    }
-
-    if ($aktion === 'seite_speichern') {
-        /*
-         * Das Einordnen läuft über Pages::einordnen() und nicht über das
-         * Feld im Datensatz: Dort steckt der Schutz gegen Ringe und gegen
-         * eine zu tiefe Verschachtelung. Ein „parent_id" aus dem Formular
-         * kann jeden Wert haben, den jemand hineinschreibt.
-         */
-        if (isset($_POST['parent_id'])) {
-            [$eingeordnet, $grund] = Pages::einordnen($id, App::postInt('parent_id'));
-            if (!$eingeordnet) {
-                App::melden($grund, 'warnung');
+        if ($aktion === 'block_hinzu') {
+            [$neu, $grund] = Baukasten::hinzufuegen($id, App::post('typ'), App::post('nach'));
+            if ($neu === null) {
+                App::melden($grund, 'fehler');
+                return $zurueck;
             }
+            return $zurueck . '&block=' . rawurlencode((string) $neu['id']);
         }
-        $seo = Pages::seo($seite);
-        Pages::speichern([
-            'titel' => App::post('titel', (string) $seite['titel']), 'slug' => App::post('slug', (string) $seite['slug']),
-            'status' => App::post('status', (string) $seite['status']),
-            'im_menue' => isset($_POST['titel']) ? (App::postBool('im_menue') ? 1 : 0) : (int) $seite['im_menue'],
-            'art' => App::post('art', (string) $seite['art']),
-            'seo' => Util::json(isset($_POST['titel']) ? [
-                'titel' => App::post('seo_titel'),
-                'beschreibung' => App::post('seo_beschreibung'),
-                'index' => App::postBool('seo_index'),
-            ] : $seo),
-        ], $id);
-        App::melden(App::post('status') === 'veroeffentlicht' && (string) $seite['status'] !== 'veroeffentlicht'
-            ? 'Die Seite ist veröffentlicht.' : 'Seite gespeichert.');
-        App::weiter($zurueck . ($gewaehlt !== '' ? '&block=' . rawurlencode($gewaehlt) : ''));
-    }
 
-    if ($aktion === 'startseite') {
-        Pages::startseiteSetzen($id);
-        App::melden('Das ist jetzt die Startseite.');
-        App::weiter($zurueck);
-    }
-
-    if ($aktion === 'loeschen') {
-        if (Pages::loeschen($id)) {
-            App::melden('Seite gelöscht.');
-            App::weiter('/app/website.php');
+        if ($aktion === 'block_speichern') {
+            $i = Baukasten::stelle($bloecke, $blockId);
+            if ($i !== null) {
+                Baukasten::datenSetzen($id, $blockId, Baukasten::datenAusFormular((string) $bloecke[$i]['typ']));
+                App::melden('Baustein gespeichert.');
+            }
+            return $zurueck . '&block=' . rawurlencode($blockId);
         }
-        App::melden('Die Startseite lässt sich nicht löschen. Mach zuerst eine andere Seite zur Startseite.', 'fehler');
-        App::weiter($zurueck);
-    }
-    App::weiter($zurueck);
+
+        if ($aktion === 'block_weg') {
+            Baukasten::entfernen($id, $blockId);
+            App::melden('Baustein entfernt.');
+            return $zurueck;
+        }
+
+        if ($aktion === 'block_kopie') {
+            $kopie = Baukasten::kopieren($id, $blockId);
+            return $zurueck . ($kopie !== null ? '&block=' . rawurlencode((string) $kopie['id']) : '');
+        }
+
+        if ($aktion === 'block_schieben') {
+            Baukasten::schieben($id, $blockId, App::post('richtung') === 'hoch' ? -1 : 1);
+            return $zurueck . '&block=' . rawurlencode($blockId);
+        }
+
+        if ($aktion === 'seite_speichern') {
+            /*
+             * Das Einordnen läuft über Pages::einordnen() und nicht über das
+             * Feld im Datensatz: Dort steckt der Schutz gegen Ringe und gegen
+             * eine zu tiefe Verschachtelung. Ein „parent_id" aus dem Formular
+             * kann jeden Wert haben, den jemand hineinschreibt.
+             */
+            if (isset($_POST['parent_id'])) {
+                [$eingeordnet, $grund] = Pages::einordnen($id, App::postInt('parent_id'));
+                if (!$eingeordnet) {
+                    App::melden($grund, 'warnung');
+                }
+            }
+            $seo = Pages::seo($seite);
+            Pages::speichern([
+                'titel' => App::post('titel', (string) $seite['titel']), 'slug' => App::post('slug', (string) $seite['slug']),
+                'status' => App::post('status', (string) $seite['status']),
+                'im_menue' => isset($_POST['titel']) ? (App::postBool('im_menue') ? 1 : 0) : (int) $seite['im_menue'],
+                'art' => App::post('art', (string) $seite['art']),
+                'seo' => Util::json(isset($_POST['titel']) ? [
+                    'titel' => App::post('seo_titel'),
+                    'beschreibung' => App::post('seo_beschreibung'),
+                    'index' => App::postBool('seo_index'),
+                ] : $seo),
+            ], $id);
+            App::melden(App::post('status') === 'veroeffentlicht' && (string) $seite['status'] !== 'veroeffentlicht'
+                ? 'Die Seite ist veröffentlicht.' : 'Seite gespeichert.');
+            return $zurueck . ($gewaehlt !== '' ? '&block=' . rawurlencode($gewaehlt) : '');
+        }
+
+        if ($aktion === 'startseite') {
+            Pages::startseiteSetzen($id);
+            App::melden('Das ist jetzt die Startseite.');
+            return $zurueck;
+        }
+
+        if ($aktion === 'loeschen') {
+            if (Pages::loeschen($id)) {
+                App::melden('Seite gelöscht.');
+                return '/app/website.php';
+            }
+            App::melden('Die Startseite lässt sich nicht löschen. Mach zuerst eine andere Seite zur Startseite.', 'fehler');
+            return $zurueck;
+        }
+        return $zurueck;
+    });
+    App::weiter($ziel);
 }
 
 $gewaehlterBlock = null;
@@ -175,7 +182,7 @@ $bereich = 'website';
 require __DIR__ . '/partials/kopf.php';
 ?>
 
-<div class="bau" data-bau data-seite="<?= $darfSchreiben ? (int) $id : '' ?>"
+<div class="bau" data-bau data-version="<?= (int) $seite['bau_version'] ?>" data-seite="<?= $darfSchreiben ? (int) $id : '' ?>"
      data-gewaehlt="<?= Util::attr($gewaehlterBlock !== null ? $gewaehlt : '') ?>">
 
   <?php /* ================================================ Kopfleiste === */ ?>
@@ -214,6 +221,7 @@ require __DIR__ . '/partials/kopf.php';
       <?php if (!$istOeffentlich && $darfSchreiben): ?>
         <form method="post" action="<?= Util::attr(App::url('/app/seite.php?id=' . $id)) ?>">
           <?= Auth::csrfFeld() ?>
+          <input type="hidden" name="version" value="<?= (int) $seite['bau_version'] ?>">
           <input type="hidden" name="aktion" value="seite_speichern">
           <input type="hidden" name="status" value="veroeffentlicht">
           <button class="btn btn--klein btn--primaer" type="submit" title="Veröffentlichen"><?= Icon::svg('check', 14) ?> <span class="bau-kopf__wort">Veröffentlichen</span></button>
@@ -260,6 +268,7 @@ require __DIR__ . '/partials/kopf.php';
             <?php foreach ($typen as $typ): ?>
               <form method="post" action="<?= Util::attr(App::url('/app/seite.php?id=' . $id)) ?>" class="bau-vorrat__form">
                 <?= Auth::csrfFeld() ?>
+          <input type="hidden" name="version" value="<?= (int) $seite['bau_version'] ?>">
                 <input type="hidden" name="aktion" value="block_hinzu">
                 <input type="hidden" name="typ" value="<?= Util::attr($typ) ?>">
                 <input type="hidden" name="nach" value="<?= Util::attr($gewaehlterBlock !== null ? $gewaehlt : '') ?>">

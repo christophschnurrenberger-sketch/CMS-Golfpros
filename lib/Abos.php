@@ -19,6 +19,7 @@
 final class Abos
 {
     public const STATUS = [
+        'geplant'    => 'Geplant',
         'test'       => 'Testphase',
         'aktiv'      => 'Läuft',
         'gekuendigt' => 'Gekündigt',
@@ -35,8 +36,30 @@ final class Abos
     /** Die laufende Vertragszeile oder null. */
     public static function aktuell(int $workspaceId): ?array
     {
-        return DB::one("SELECT * FROM abos WHERE workspace_id = :w AND status != 'beendet'
-                        ORDER BY id DESC LIMIT 1", ['w' => $workspaceId]);
+        return DB::one("SELECT * FROM abos WHERE workspace_id = :w AND status IN ('aktiv','test','gekuendigt')
+                        AND (beginn IS NULL OR beginn<=:beginn) AND (ende IS NULL OR ende>:ende)
+                        ORDER BY id DESC LIMIT 1", ['w'=>$workspaceId,'beginn'=>Util::jetzt(),'ende'=>Util::jetzt()]);
+    }
+
+    /** Genau ein Wechsel je vorgemerktem Vertrag, auch bei parallelen Aufrufen. */
+    public static function aktivierenFaellige(): void
+    {
+        $jetzt = Util::jetzt();
+        foreach (DB::all("SELECT id,workspace_id FROM abos WHERE status='geplant' AND beginn<=:t", ['t'=>$jetzt]) as $zeile) {
+            DB::mitSperrversuch(static function () use ($zeile, $jetzt) {
+                $w = (int) $zeile['workspace_id'];
+                DB::query('UPDATE workspaces SET plan=plan WHERE id=:w', ['w'=>$w]);
+                $neu = DB::one("SELECT * FROM abos WHERE id=:i AND status='geplant' AND beginn<=:t",
+                    ['i'=>$zeile['id'],'t'=>$jetzt]);
+                if (!$neu || !Pakete::zuweisen($w, $neu['paket'],
+                    ['art'=>'betreiber','id'=>0,'name'=>'Vertragswechsel'], 'Vorgemerkter Vertragsbeginn')) return;
+                $alt = self::aktuell($w);
+                if ($alt) DB::update('abos', ['status'=>'beendet','ende'=>$neu['beginn']], 'id=:i', ['i'=>$alt['id']]);
+                $test = $neu['laufzeit'] === 'test';
+                DB::update('abos', ['status'=>$test ? 'test' : 'aktiv'], 'id=:i', ['i'=>$neu['id']]);
+                if (!$test) DB::update('workspaces', ['status'=>'aktiv'], "id=:w AND status='test'", ['w'=>$w]);
+            });
+        }
     }
 
     /** @return array<int,array<string,mixed>> alle Zeilen, neueste zuerst */
@@ -102,14 +125,18 @@ final class Abos
     public static function beginnen(int $workspaceId, string $paket, array $daten, string $von): int
     {
         return DB::transaktion(static function () use ($workspaceId, $paket, $daten, $von) {
+            DB::query('UPDATE workspaces SET plan=plan WHERE id=:w', ['w'=>$workspaceId]);
+            $spaeter = $daten['beginn'] > Util::jetzt();
+            DB::update('abos', ['status'=>'beendet','ende'=>Util::jetzt()],
+                "workspace_id=:w AND status='geplant'", ['w'=>$workspaceId]);
             $alt = self::aktuell($workspaceId);
-            if ($alt !== null) {
+            if (!$spaeter && $alt !== null) {
                 DB::update('abos', ['status' => 'beendet', 'ende' => Util::jetzt()], 'id = :id', ['id' => (int) $alt['id']]);
             }
             return DB::insert('abos', [
                 'workspace_id' => $workspaceId,
                 'paket'        => $paket,
-                'status'       => $daten['status'],
+                'status'       => $spaeter ? 'geplant' : $daten['status'],
                 'laufzeit'     => $daten['laufzeit'],
                 'preis_cent'   => (int) $daten['preis_cent'],
                 'beginn'       => $daten['beginn'],

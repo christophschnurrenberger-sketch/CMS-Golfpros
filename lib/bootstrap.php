@@ -139,3 +139,4 @@ if ($gespeichert !== Schema::VERSION) {
 }
 
 Auth::start();
+Abos::aktivierenFaellige();

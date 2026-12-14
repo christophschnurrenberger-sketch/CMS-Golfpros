@@ -20,7 +20,7 @@ final class Campaigns
             'status', 'ab_test', 'ab_betreff', 'geplant',
         ]));
         if ($id > 0) {
-            Tenant::update('campaigns', $id, $satz);
+            Tenant::updateWhere('campaigns', $satz, "id=:i AND versand_start IS NULL AND status='entwurf'", ['i'=>$id]);
             return $id;
         }
         $neu = Tenant::insert('campaigns', $satz);
@@ -28,78 +28,118 @@ final class Campaigns
         return $neu;
     }
 
-    /** @return array<int,array<string,mixed>> Empfänger mit Einwilligung */
-    public static function empfaenger(int $campaignId): array
+    /** Jede Person wird nur einmal gezählt, auch wenn mehrere Ausschlüsse zutreffen. */
+    public static function vorschau(int $campaignId, int $kundeId = 0): array
     {
         $k = Tenant::find('campaigns', $campaignId);
-        if (!$k) {
-            return [];
-        }
-        $wo = 'newsletter = 1 AND email != "" AND status = "aktiv"';
-        $p  = [];
-        if ((int) $k['segment_id'] > 0) {
+        $ergebnis = ['treffer'=>0, 'ausgeschlossen'=>0, 'empfaenger'=>[]];
+        if (!$k) return $ergebnis;
+        $wo = '1=1';
+        $p = [];
+        if ($k['segment_id'] > 0) {
             $segment = Tenant::find('segments', (int) $k['segment_id']);
-            if ($segment) {
-                [$sWo, $sP] = Segments::bedingung(Util::ausJson((string) $segment['regeln']));
-                if ($sWo !== '') {
-                    $wo .= ' AND (' . $sWo . ')';
-                    $p  += $sP;
-                }
-            }
+            if (!$segment) return $ergebnis;
+            [$wo, $p] = Segments::bedingung(Util::ausJson((string) $segment['regeln']));
+            if (!$wo) return $ergebnis;
         }
-        return Tenant::all('customers', $wo, $p, 'nachname');
+        if ($kundeId > 0) {
+            $wo = '(' . $wo . ') AND customers.id=:kunde';
+            $p['kunde'] = $kundeId;
+        }
+        foreach (Tenant::all('customers', $wo, $p, 'nachname,id') as $kunde) {
+            ++$ergebnis['treffer'];
+            if (!$kunde['newsletter'] || $kunde['status'] !== 'aktiv'
+                || !filter_var(trim((string) $kunde['email']), FILTER_VALIDATE_EMAIL)) {
+                ++$ergebnis['ausgeschlossen'];
+                continue;
+            }
+            $ergebnis['empfaenger'][] = $kunde;
+        }
+        return $ergebnis;
     }
 
-    /**
-     * Versendet in Schüben. Ein Shared Host bricht bei tausend Mails in
-     * einer Anfrage ab – deshalb ein Schub je Aufruf, mit Fortschritt.
-     *
-     * @return array{gesendet:int,offen:int}
-     */
+    public static function empfaenger(int $campaignId): array
+    {
+        return self::vorschau($campaignId)['empfaenger'];
+    }
+
+    private static function sperren(int $id): ?array
+    {
+        DB::query('UPDATE campaigns SET empfaenger=empfaenger WHERE workspace_id=:w AND id=:i',
+            ['w'=>Tenant::id(), 'i'=>$id]);
+        return Tenant::find('campaigns', $id);
+    }
+
+    private static function adressHash(array $kunde): string
+    {
+        return hash('sha256', strtolower(trim((string) $kunde['email'])));
+    }
+
+    /** Die Zustimmung wird bei der Freigabe und unmittelbar vor der Übergabe geprüft.
+     *  Ein unterbrochener Übergabeversuch bleibt zur manuellen Prüfung gesperrt. */
     public static function versenden(int $campaignId, int $schub = 25): array
     {
-        $k = Tenant::find('campaigns', $campaignId);
-        if (!$k || $k['status'] === 'versendet') {
-            return ['gesendet' => 0, 'offen' => 0];
-        }
-        $alle = self::empfaenger($campaignId);
-        $schonGesendet = (int) $k['empfaenger'];
-        $teil = array_slice($alle, $schonGesendet, $schub);
-
+        $k = DB::mitSperrversuch(static function () use ($campaignId) {
+            $k = self::sperren($campaignId);
+            if (!$k || !in_array($k['status'], ['entwurf','geplant'], true)) return null;
+            if ($k['versand_start']) return $k;
+            if ((int) $k['empfaenger'] > 0) {
+                // Alte Teilsendungen haben keine verlässliche Liste bereits kontaktierter Personen.
+                Tenant::update('campaigns', $campaignId, ['status'=>'pruefen']);
+                return null;
+            }
+            foreach (self::empfaenger($campaignId) as $kunde) {
+                Tenant::insert('campaign_deliveries', ['campaign_id'=>$campaignId,
+                    'customer_id'=>$kunde['id'], 'adresse_hash'=>self::adressHash($kunde)]);
+            }
+            Tenant::update('campaigns', $campaignId, ['status'=>'geplant','versand_start'=>Util::jetzt()]);
+            return $k;
+        });
+        if (!$k) return ['gesendet'=>0, 'offen'=>0, 'pruefen'=>1];
+        $p = ['c'=>$campaignId];
+        $teil = Tenant::all('campaign_deliveries', "campaign_id=:c AND status='offen'", $p, 'id', max(1,$schub));
         $html = self::html($k);
         $text = self::text($k);
         $gesendet = 0;
-
-        foreach ($teil as $kunde) {
+        foreach ($teil as $auftrag) {
+            $id = (int) $auftrag['id'];
+            if (Tenant::updateWhere('campaign_deliveries', ['status'=>'in_arbeit','versucht'=>Util::jetzt()],
+                "id=:i AND status='offen'", ['i'=>$id]) !== 1) continue;
+            $kunde = self::vorschau($campaignId, (int) $auftrag['customer_id'])['empfaenger'][0] ?? null;
+            if (!$kunde || self::adressHash($kunde) !== $auftrag['adresse_hash']) {
+                Tenant::update('campaign_deliveries', $id, ['status'=>'ausgeschlossen']);
+                continue;
+            }
             $abmelden = Customers::abmeldeLink($kunde);
-            $betreff = (int) $k['ab_test'] === 1 && $gesendet % 2 === 1 && (string) $k['ab_betreff'] !== ''
-                ? (string) $k['ab_betreff']
-                : (string) $k['betreff'];
-
-            Mail::anKunden($kunde,
-                Automations::platzhalter($betreff, $kunde),
-                Automations::platzhalter($text, $kunde) . "\n\n—\nAbmelden: " . $abmelden,
-                ['html' => str_replace(
-                    ['{{abmelden}}', '{vorname}', '{name}'],
-                    [$abmelden, (string) $kunde['vorname'], Customers::name($kunde)],
-                    $html
-                 )]);
-            $gesendet++;
+            $betreff = $k['ab_test'] && $id % 2 === 0 && $k['ab_betreff'] !== '' ? $k['ab_betreff'] : $k['betreff'];
+            try {
+                $ok = Mail::anKunden($kunde, Automations::platzhalter((string) $betreff, $kunde),
+                    Automations::platzhalter($text, $kunde) . "\n\n—\nAbmelden: " . $abmelden,
+                    ['html'=>str_replace(['{{abmelden}}', '{vorname}', '{name}'],
+                        [Util::attr($abmelden), Util::h((string) $kunde['vorname']), Util::h(Customers::name($kunde))], $html)]);
+            } catch (Throwable $e) {
+                $ok = false;
+            }
+            Tenant::update('campaign_deliveries', $id, ['status'=>$ok ? 'gesendet' : 'unklar']);
+            if ($ok) ++$gesendet;
         }
-
-        $neuGesamt = $schonGesendet + $gesendet;
-        $fertig = $neuGesamt >= count($alle);
-        Tenant::update('campaigns', $campaignId, [
-            'empfaenger' => $neuGesamt,
-            'status'     => $fertig ? 'versendet' : 'geplant',
-            'versendet'  => $fertig ? Util::jetzt() : null,
-        ]);
-        if ($fertig) {
-            Audit::schreiben('versendet', 'campaign', $campaignId, $neuGesamt . ' Empfänger');
-            Notify::senden('marketing', 'Newsletter versendet: ' . $k['name'],
-                $neuGesamt . ' Empfänger.', '/app/kampagne.php?id=' . $campaignId);
-        }
-        return ['gesendet' => $gesendet, 'offen' => max(0, count($alle) - $neuGesamt)];
+        return DB::mitSperrversuch(static function () use ($campaignId, $p, $gesendet) {
+            $aktuell = self::sperren($campaignId);
+            $offen = Tenant::count('campaign_deliveries', "campaign_id=:c AND status='offen'", $p);
+            $pruefen = Tenant::count('campaign_deliveries', "campaign_id=:c AND status IN ('unklar','in_arbeit')", $p);
+            $anzahl = Tenant::count('campaign_deliveries', "campaign_id=:c AND status='gesendet'", $p);
+            $status = $offen ? 'geplant' : ($pruefen || !$anzahl ? 'pruefen' : 'versendet');
+            if ($aktuell && $aktuell['status'] !== 'versendet') {
+                Tenant::update('campaigns', $campaignId, ['empfaenger'=>$anzahl, 'status'=>$status,
+                    'versendet'=>$status === 'versendet' ? Util::jetzt() : null]);
+                if ($status === 'versendet') {
+                    Audit::schreiben('versendet', 'campaign', $campaignId, $anzahl . ' Empfänger');
+                    Notify::senden('marketing', 'Newsletter versendet · ' . $aktuell['name'],
+                        $anzahl . ' Empfänger.', '/app/kampagne.php?id=' . $campaignId);
+                }
+            }
+            return compact('gesendet','offen','pruefen');
+        });
     }
 
     /** Bausteine → E-Mail-HTML (tabellenbasiert, Outlook-tauglich). */

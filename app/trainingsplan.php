@@ -27,28 +27,52 @@ if (App::istPost()) {
     Auth::fordern('training.write');
     $aktion = App::aktion();
 
-    if ($aktion === 'ki_entwurf') {
-        $vorschlag = KI::trainingsplan(App::post('vorgabe'), App::postInt('wochen', 4), App::postInt('pro_woche', 2));
+    if ($aktion === 'ki_entwurf' && $istNeu) {
+        $bezug = App::postInt('customer_id');
+        if ($bezug && !Tenant::find('customers', $bezug)) {
+            App::melden('Diese Akte ist nicht verfügbar.', 'fehler');
+            App::weiter('/app/training.php');
+        }
+        $vorgabe = mb_substr(App::post('vorgabe'), 0, 2000);
+        $proWoche = max(1,min(7,App::postInt('pro_woche', 2)));
+        $vorschlag = KI::trainingsplan($vorgabe, max(1,min(16,App::postInt('wochen',4))), $proWoche);
         if ($vorschlag['einheiten'] === []) {
             App::melden($vorschlag['hinweis'], 'fehler');
             App::weiter('/app/uebungen.php');
         }
-        $neuId = Training::planSpeichern([
-            'name' => $vorschlag['name'], 'ziel' => $vorschlag['ziel'],
-            'wochen' => $vorschlag['wochen'], 'einheiten_woche' => App::postInt('pro_woche', 2),
-            'niveau' => $vorschlag['niveau'] ?? 'mittel',
-            'customer_id' => App::postInt('customer_id'),
-            'beschreibung' => App::post('vorgabe'),
-            'status' => 'entwurf', 'quelle' => 'ai',
-        ]);
-        foreach ($vorschlag['einheiten'] as $woche => $einheiten) {
-            foreach ($einheiten as $nummer => $uebungen) {
-                foreach ($uebungen as $u) {
-                    Training::positionHinzufuegen($neuId, $u + ['woche' => $woche, 'einheit' => $nummer]);
+        $_SESSION['planvorschlag'] = compact('bezug','vorgabe','proWoche','vorschlag') + [
+            'schule'=>Tenant::id(),'trainer'=>Auth::id(),'kennung'=>Util::token(),'bis'=>time()+1800,
+        ];
+        App::weiter('/app/trainingsplan.php?id=neu&vorschau=1&kunde=' . $bezug);
+    }
+
+    if ($istNeu && in_array($aktion, ['uebernehmen','verwerfen'], true)) {
+        $v = $_SESSION['planvorschlag'] ?? null;
+        if (!$v || $v['schule'] !== Tenant::id() || $v['trainer'] !== Auth::id() || $v['bis'] < time()
+            || !hash_equals($v['kennung'], App::post('kennung'))
+            || ($v['bezug'] && !Tenant::find('customers', $v['bezug']))) {
+            App::melden('Bitte eine neue Vorschau erstellen.', 'fehler');
+            App::weiter('/app/training.php');
+        }
+        unset($_SESSION['planvorschlag']);
+        if ($aktion === 'verwerfen') App::weiter('/app/trainingsplan.php?id=neu&kunde=' . $v['bezug']);
+        $neuId = DB::transaktion(static function () use ($v) {
+            $plan = $v['vorschlag'];
+            $neuId = Training::planSpeichern([
+                'name'=>$plan['name'], 'ziel'=>$plan['ziel'], 'wochen'=>$plan['wochen'],
+                'einheiten_woche'=>$v['proWoche'], 'niveau'=>$plan['niveau'] ?? 'mittel',
+                'customer_id'=>$v['bezug'], 'beschreibung'=>$v['vorgabe'], 'status'=>'entwurf', 'quelle'=>'ai',
+            ]);
+            foreach ($plan['einheiten'] as $woche=>$einheiten) {
+                foreach ($einheiten as $nummer=>$uebungen) {
+                    foreach ($uebungen as $u) {
+                        Training::positionHinzufuegen($neuId, $u + ['woche'=>$woche, 'einheit'=>$nummer]);
+                    }
                 }
             }
-        }
-        App::melden('Entwurf erstellt. Bitte prüfen und anpassen, bevor du ihn zuweist.', 'info');
+            return $neuId;
+        });
+        App::melden('Privater Entwurf gespeichert. Du kannst ihn jetzt bearbeiten und zuweisen.', 'info');
         App::weiter('/app/trainingsplan.php?id=' . $neuId);
     }
 
@@ -87,7 +111,7 @@ if (App::istPost()) {
 
     if ($aktion === 'zuweisen' && $id > 0) {
         $kundeId = App::postInt('customer_id');
-        if ($kundeId > 0) {
+        if ($kundeId > 0 && Tenant::find('customers',$kundeId)) {
             Training::zuweisen($id, $kundeId);
             Tenant::update('training_plans', $id, ['customer_id' => $kundeId, 'vorlage' => 0, 'status' => 'aktiv']);
             App::melden('Plan zugewiesen. Der Kunde hat eine E-Mail bekommen.');
@@ -117,6 +141,31 @@ if ($istNeu) {
     $brotkrumen = [['Training', '/app/training.php'], ['Neuer Plan', null]];
     require __DIR__ . '/partials/kopf.php';
     ?>
+    <?php $v = $_SESSION['planvorschlag'] ?? null;
+    if (App::get('vorschau') && $v && $v['schule'] === Tenant::id() && $v['trainer'] === Auth::id()
+        && $v['bezug'] === $kundeId && (!$kundeId || $kunde) && $v['bis'] >= time() && Auth::darf('training.write')): ?>
+      <form method="post" class="karte mb-4">
+        <?= Auth::csrfFeld() ?>
+        <input type="hidden" name="kennung" value="<?= Util::attr($v['kennung']) ?>">
+        <div class="karte__kopf"><h2>Vorschau · <?= Util::h($v['vorschlag']['name']) ?></h2></div>
+        <div class="karte__koerper">
+          <p><?= $kunde ? 'Akte Nr. ' . $kundeId . ' · ' . Util::h(Customers::name($kunde)) : 'Vorlage' ?> · <?= Util::h($v['vorschlag']['ziel']) ?></p>
+          <p>Grundlage der Auswahl aus deiner Übungsbibliothek</p><p><?= Util::h($v['vorgabe']) ?></p>
+          <?php foreach ($v['vorschlag']['einheiten'] as $woche=>$einheiten):
+              foreach ($einheiten as $nr=>$liste): ?>
+              <details><summary>Woche <?= $woche ?> · Einheit <?= $nr ?> · <?= Util::h(implode(', ',array_column($liste,'titel'))) ?></summary>
+                <?php foreach ($liste as $u): ?>
+                  <p><strong><?= Util::h($u['titel']) ?></strong> · <?= (int) $u['dauer_min'] ?> Min. · <?= Util::h($u['wiederholungen']) ?><br><?= Util::h($u['notiz']) ?></p>
+                <?php endforeach; ?>
+              </details>
+          <?php endforeach; endforeach; ?>
+        </div>
+        <div class="karte__fuss">
+          <button type="submit" class="btn" name="aktion" value="verwerfen">Verwerfen</button>
+          <button type="submit" class="btn btn--primaer" name="aktion" value="uebernehmen">Als privaten Entwurf speichern</button>
+        </div>
+      </form>
+    <?php endif; ?>
     <div class="raster raster--2" style="align-items:start">
       <form method="post" class="karte">
         <?= Auth::csrfFeld() ?>
@@ -151,12 +200,12 @@ if ($istNeu) {
                 ? 'Der Vorschlag entsteht aus deiner Übungsbibliothek und der Beschreibung.'
                 : 'Ohne hinterlegten KI-Zugang stellt das System den Plan regelbasiert aus deiner '
                   . 'Übungsbibliothek zusammen – gewichtet nach der genannten Schwäche.' ?>
-              Er landet als <strong>Entwurf</strong> bei dir, nicht beim Kunden.
+              Du prüfst zuerst die Vorschau. Ein gespeicherter Entwurf bleibt bis zur Zuweisung privat.
             </div>
           </div>
         </div>
         <div class="karte__fuss"><div class="fueller"></div>
-          <button class="btn btn--primaer" type="submit"><?= Icon::svg('wand', 15) ?> Entwurf erstellen</button></div>
+          <button class="btn btn--primaer" type="submit"><?= Icon::svg('wand', 15) ?> Vorschau erstellen</button></div>
       </form>
 
       <form method="post" class="karte">

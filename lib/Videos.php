@@ -56,6 +56,15 @@ final class Videos
             'video_id', 'vergleich_video_id', 'customer_id', 'titel', 'zeichnungen',
             'pro_analyse', 'ai_analyse', 'ai_bestaetigt', 'empfehlungen', 'privat',
         ]));
+        if (array_key_exists('marker_ms', $daten)) {
+            $satz['marker_ms'] = max(0, min(86400000, (int) $daten['marker_ms']));
+        }
+        if (array_key_exists('uebung_id', $daten)) {
+            $uebung = Tenant::modul('training') ? Tenant::find('exercises',(int) $daten['uebung_id']) : null;
+            $satz['uebung_id'] = (int) ($uebung['id'] ?? 0);
+            // Nur die ausdrücklich ausgewählte Fassung teilen, keine späteren Änderungen der Bibliothek.
+            $satz['uebung_text'] = $uebung ? trim($uebung['titel'] . "\n" . $uebung['beschreibung']) : '';
+        }
         // Eine neue Fassung bleibt bis zur ausdrücklichen Freigabe privat.
         $satz['status'] = 'entwurf';
         $satz['freigegeben'] = null;

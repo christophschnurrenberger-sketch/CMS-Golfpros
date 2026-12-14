@@ -62,7 +62,7 @@ final class Segments
             $ausdruck = match ($feld) {
                 // REPLACE, weil Altbestand das Handicap noch mit Komma
                 // enthalten kann - CAST("13,6" AS REAL) ergibt sonst 13.
-                'hcp' => 'CAST(REPLACE(NULLIF(customers.hcp, ""), ",", ".") AS REAL)',
+                'hcp' => 'CAST(REPLACE(REPLACE(NULLIF(NULLIF(customers.hcp, ""), "PR"), "+", "-"), ",", ".") AS DECIMAL(6,2))',
                 'umsatz_cent' => "(SELECT COALESCE(SUM(o.summe_cent),0) FROM orders o
                                     WHERE o.customer_id = customers.id AND o.status = 'bezahlt')",
                 'termine_gesamt' => "(SELECT COUNT(*) FROM bookings b

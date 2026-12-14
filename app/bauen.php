@@ -67,50 +67,69 @@ $ausgabe = static function (array $block) use ($teil, $seiteId): array {
     ];
 };
 
+if (!in_array($aktion, ['block','panel'], true)) {
+    try {
+        $antwort = DB::mitSperrversuch(static function () use ($aktion, $seiteId, $blockId, $ausgabe, $bloecke) {
+            $version = Baukasten::reservieren($seiteId);
+            if ($version === null) {
+                throw new DomainException('Die Seite wurde inzwischen geändert. Eigene Eingaben kopieren und neu laden.', 409);
+            }
+            return ['version'=>$version] + (static function () use ($aktion, $seiteId, $blockId, $ausgabe, $bloecke) {
+                switch ($aktion) {
+                    case 'hinzu':
+                        [$neu, $grund] = Baukasten::hinzufuegen($seiteId, App::post('typ'), App::post('nach'));
+                        if ($neu === null) {
+                            throw new DomainException($grund, 400);
+                        }
+                        return ['ok' => true, 'block' => $ausgabe($neu)];
+
+                    case 'kopie':
+                        $kopie = Baukasten::kopieren($seiteId, $blockId);
+                        if ($kopie === null) {
+                            throw new DomainException('Diesen Baustein gibt es auf der Seite nicht.', 404);
+                        }
+                        return ['ok' => true, 'block' => $ausgabe($kopie), 'nach' => $blockId];
+
+                    case 'weg':
+                        $vorher = Baukasten::entfernen($seiteId, $blockId);
+                        if ($vorher === null) {
+                            throw new DomainException('Diesen Baustein gibt es auf der Seite nicht.', 404);
+                        }
+                        return ['ok' => true, 'nach' => $vorher];
+
+                    case 'einsetzen':
+                        $block = Baukasten::zurueckholen($seiteId, $blockId, App::post('nach'));
+                        if ($block === null) {
+                            throw new DomainException('Dieser Baustein lässt sich nicht mehr zurückholen.', 410);
+                        }
+                        return ['ok' => true, 'block' => $ausgabe($block)];
+
+                    case 'reihenfolge':
+                        $kennungen = array_values(array_filter(explode(',', App::post('reihenfolge')), 'strlen'));
+                        if (!Baukasten::ordnen($seiteId, $kennungen)) {
+                            throw new DomainException('Die Reihenfolge passt nicht mehr zur Seite. Bitte neu laden.', 409);
+                        }
+                        return ['ok' => true];
+
+                    case 'speichern':
+                        $i = Baukasten::stelle($bloecke, $blockId);
+                        if ($i === null) {
+                            throw new DomainException('Diesen Baustein gibt es auf der Seite nicht.', 404);
+                        }
+                        $block = Baukasten::datenSetzen($seiteId, $blockId, Baukasten::datenAusFormular((string) $bloecke[$i]['typ']));
+                        return ['ok' => true, 'block' => $ausgabe((array) $block)];
+
+                    default:
+                        throw new DomainException('Unbekannte Aktion.', 400);
+                }
+            })();
+        });
+        App::json($antwort);
+    } catch (DomainException $e) {
+        App::json(['fehler'=>$e->getMessage()], $e->getCode() ?: 400);
+    }
+}
 switch ($aktion) {
-    case 'hinzu':
-        [$neu, $grund] = Baukasten::hinzufuegen($seiteId, App::post('typ'), App::post('nach'));
-        if ($neu === null) {
-            App::json(['fehler' => $grund], 400);
-        }
-        App::json(['ok' => true, 'block' => $ausgabe($neu)]);
-
-    case 'kopie':
-        $kopie = Baukasten::kopieren($seiteId, $blockId);
-        if ($kopie === null) {
-            App::json(['fehler' => 'Diesen Baustein gibt es auf der Seite nicht.'], 404);
-        }
-        App::json(['ok' => true, 'block' => $ausgabe($kopie), 'nach' => $blockId]);
-
-    case 'weg':
-        $vorher = Baukasten::entfernen($seiteId, $blockId);
-        if ($vorher === null) {
-            App::json(['fehler' => 'Diesen Baustein gibt es auf der Seite nicht.'], 404);
-        }
-        App::json(['ok' => true, 'nach' => $vorher]);
-
-    case 'einsetzen':
-        $block = Baukasten::zurueckholen($seiteId, $blockId, App::post('nach'));
-        if ($block === null) {
-            App::json(['fehler' => 'Dieser Baustein lässt sich nicht mehr zurückholen.'], 410);
-        }
-        App::json(['ok' => true, 'block' => $ausgabe($block)]);
-
-    case 'reihenfolge':
-        $kennungen = array_values(array_filter(explode(',', App::post('reihenfolge')), 'strlen'));
-        if (!Baukasten::ordnen($seiteId, $kennungen)) {
-            App::json(['fehler' => 'Die Reihenfolge passt nicht mehr zur Seite. Bitte neu laden.'], 409);
-        }
-        App::json(['ok' => true]);
-
-    case 'speichern':
-        $i = Baukasten::stelle($bloecke, $blockId);
-        if ($i === null) {
-            App::json(['fehler' => 'Diesen Baustein gibt es auf der Seite nicht.'], 404);
-        }
-        $block = Baukasten::datenSetzen($seiteId, $blockId, Baukasten::datenAusFormular((string) $bloecke[$i]['typ']));
-        App::json(['ok' => true, 'block' => $ausgabe((array) $block)]);
-
     case 'block':
         $i = Baukasten::stelle($bloecke, $blockId);
         if ($i === null) {

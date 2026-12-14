@@ -108,7 +108,14 @@ final class Customers
          * Ausgabe, über Util::hcp().
          */
         if (array_key_exists('hcp', $satz)) {
-            $satz['hcp'] = Util::hcpNormal((string) $satz['hcp']);
+            $roh = trim((string) $satz['hcp']);
+            $satz['hcp'] = Util::hcpNormal($roh);
+            $alt = $id ? (string) (Tenant::find('customers', $id)['hcp'] ?? '') : '';
+            if ($roh !== '' && $satz['hcp'] === '') {
+                unset($satz['hcp']);
+            } elseif ($satz['hcp'] !== $alt) {
+                $satz['hcp_stand'] = Util::heute();
+            }
         }
 
         if ($id > 0) {
@@ -247,32 +254,32 @@ final class Customers
     /* ------------------------------------------------------- Kundenakte */
 
     /** Alles, was die Kundenseite zeigt – in einer Abfragefolge. */
-    public static function akte(int $kundeId): array
+    public static function akte(int $kundeId, bool $vollstaendig = false): array
     {
         $w = ['k' => $kundeId];
         return [
-            'buchungen' => Tenant::all('bookings', 'customer_id = :k', $w, 'start DESC', 40),
+            'buchungen' => Tenant::all('bookings', 'customer_id = :k', $w, 'start DESC', $vollstaendig ? 0 : 40),
             'kommend'   => Tenant::all('bookings', "customer_id = :k AND start >= :jetzt AND status != 'abgesagt'",
-                            $w + ['jetzt' => Util::jetzt()], 'start', 5),
+                            $w + ['jetzt' => Util::jetzt()], 'start', $vollstaendig ? 0 : 5),
             'pakete'    => Tenant::all('customer_packages', 'customer_id = :k', $w, 'status, laeuft_ab'),
-            'rechnungen'=> Tenant::all('invoices', 'customer_id = :k', $w, 'datum DESC', 20),
-            'zahlungen' => Tenant::all('payments', 'customer_id = :k', $w, 'id DESC', 20),
+            'rechnungen'=> Tenant::all('invoices', 'customer_id = :k', $w, 'datum DESC', $vollstaendig ? 0 : 20),
+            'zahlungen' => Tenant::all('payments', 'customer_id = :k', $w, 'id DESC', $vollstaendig ? 0 : 20),
             'plaene'    => DB::all('SELECT p.*, a.fortschritt, a.status AS zuweisung_status
                                     FROM plan_assignments a JOIN training_plans p ON p.id = a.plan_id AND p.workspace_id = a.workspace_id
                                     WHERE a.workspace_id = :ws AND a.customer_id = :k ORDER BY a.id DESC',
                                     ['ws' => Tenant::id(), 'k' => $kundeId]),
-            'videos'    => Tenant::all('videos', 'customer_id = :k', $w, 'id DESC', 12),
-            'analysen'  => Tenant::all('video_analyses', 'customer_id = :k', $w, 'id DESC', 12),
-            'kurse'     => DB::all('SELECT e.*, c.titel FROM course_enrollments e JOIN courses c ON c.id = e.course_id
+            'videos'    => Tenant::all('videos', 'customer_id = :k', $w, 'id DESC', $vollstaendig ? 0 : 12),
+            'analysen'  => Tenant::all('video_analyses', 'customer_id = :k', $w, 'id DESC', $vollstaendig ? 0 : 12),
+            'kurse'     => DB::all('SELECT e.*, c.titel FROM course_enrollments e JOIN courses c ON c.id = e.course_id AND c.workspace_id = e.workspace_id
                                     WHERE e.workspace_id = :ws AND e.customer_id = :k ORDER BY e.id DESC',
                                     ['ws' => Tenant::id(), 'k' => $kundeId]),
-            'gutscheine'=> Tenant::all('vouchers', 'customer_id = :k', $w, 'id DESC', 10),
-            'notizen'   => Tenant::all('customer_notes', 'customer_id = :k', $w, 'angeheftet DESC, id DESC', 30),
-            'nachrichten'=> Tenant::all('communications', 'customer_id = :k', $w, 'id DESC', 30),
-            'leistung'  => Tenant::all('performance_entries', 'customer_id = :k', $w, 'datum DESC', 60),
-            'dokumente' => Tenant::all('documents', 'customer_id = :k', $w, 'id DESC', 20),
+            'gutscheine'=> Tenant::all('vouchers', 'customer_id = :k', $w, 'id DESC', $vollstaendig ? 0 : 10),
+            'notizen'   => Tenant::all('customer_notes', 'customer_id = :k', $w, 'angeheftet DESC, id DESC', $vollstaendig ? 0 : 30),
+            'nachrichten'=> Tenant::all('communications', 'customer_id = :k', $w, 'id DESC', $vollstaendig ? 0 : 30),
+            'leistung'  => Tenant::all('performance_entries', 'customer_id = :k', $w, 'datum DESC', $vollstaendig ? 0 : 60),
+            'dokumente' => Tenant::all('documents', 'customer_id = :k', $w, 'id DESC', $vollstaendig ? 0 : 20),
             'events'    => DB::all('SELECT r.*, e.titel, e.start FROM event_registrations r JOIN events e ON e.id = r.event_id AND e.workspace_id = r.workspace_id
-                                    WHERE r.workspace_id = :ws AND r.customer_id = :k ORDER BY e.start DESC LIMIT 10',
+                                    WHERE r.workspace_id = :ws AND r.customer_id = :k ORDER BY e.start DESC' . ($vollstaendig ? '' : ' LIMIT 10'),
                                     ['ws' => Tenant::id(), 'k' => $kundeId]),
         ];
     }
@@ -370,7 +377,27 @@ final class Customers
             return;
         }
         DB::transaktion(function () use ($kundeId, $kunde) {
-            foreach (['bookings', 'customer_packages', 'package_movements', 'customer_notes', 'communications',
+            $p = ['w' => Tenant::id(), 'k' => $kundeId];
+            Tenant::deleteWhere('lesson_progress', 'enrollment_id IN
+                (SELECT id FROM course_enrollments WHERE workspace_id=:w AND customer_id=:k)', $p);
+            foreach (['automation_runs', 'tasks', 'communications'] as $tabelle) {
+                Tenant::deleteWhere($tabelle, 'lead_id IN
+                    (SELECT id FROM leads WHERE workspace_id=:w AND customer_id=:k) AND (customer_id=0 OR customer_id=:id)',
+                    $p + ['id' => $kundeId]);
+            }
+            // Platzanzahl und gebuchte Preise bleiben für die Reiseabrechnung erhalten.
+            Tenant::updateWhere('trip_signups', ['customer_id'=>0, 'name'=>'Gelöschter Kunde', 'email'=>'',
+                'telefon'=>'', 'mitreisender'=>'', 'hcp'=>'', 'notiz'=>'', 'reisende'=>'[]'],
+                'customer_id=:k', ['k'=>$kundeId]);
+            Tenant::updateWhere('vouchers', ['customer_id'=>0], 'customer_id=:k', ['k'=>$kundeId]);
+            foreach (Tenant::all('training_plans', "customer_id=:k AND status='entwurf' AND vorlage=0", ['k'=>$kundeId]) as $plan) {
+                if (!Tenant::count('plan_assignments', 'plan_id=:p AND customer_id!=:k', ['p'=>$plan['id'],'k'=>$kundeId])) {
+                    Tenant::deleteWhere('plan_items','plan_id=:p',['p'=>$plan['id']]);
+                    Tenant::delete('training_plans',(int) $plan['id']);
+                }
+            }
+            Tenant::updateWhere('training_plans', ['customer_id'=>0], 'customer_id=:k', ['k'=>$kundeId]);
+            foreach (['reminders', 'automation_runs', 'campaign_deliveries', 'leads', 'tasks', 'bookings', 'customer_packages', 'package_movements', 'customer_notes', 'communications',
                       'training_attempts', 'training_tasks', 'performance_entries', 'videos', 'video_analyses', 'plan_assignments',
                       'course_enrollments', 'event_registrations', 'event_attendance', 'weather_drafts', 'documents', 'consents',
                       'event_entwuerfe', 'event_korrekturen', 'event_nachweise',
@@ -384,7 +411,7 @@ final class Customers
             Tenant::updateWhere('payments', ['customer_id' => 0], 'customer_id = :k', ['k' => $kundeId]);
             Tenant::delete('customers', $kundeId);
         });
-        Audit::schreiben('geloescht', 'customer', $kundeId, self::name($kunde) . ' (DSGVO-Löschung)');
+        Audit::schreiben('geloescht', 'customer', $kundeId, 'DSGVO-Löschung');
     }
 
     /** Vollständiger Datensatz zum Export – Artikel 20 DSGVO. */
@@ -394,9 +421,26 @@ final class Customers
         if (!$kunde) {
             return [];
         }
-        unset($kunde['portal_passwort'], $kunde['portal_token'], $kunde['abmelde_token']);
+        unset($kunde['portal_passwort'], $kunde['portal_token'], $kunde['abmelde_token'], $kunde['notiz']);
         $p = ['k' => $kundeId];
+        $akte = self::akte($kundeId, true);
+        unset($akte['notizen']);
+        foreach ($akte['nachrichten'] as $i=>$nachricht) {
+            $akte['nachrichten'][$i]['text'] = preg_replace('~([?&]t=)[a-zA-Z0-9_-]+~', '$1[entfernt]', (string) $nachricht['text']);
+        }
+        foreach (['analysen'=>['privat','ai_analyse'], 'videos'=>['datei','vorschau'], 'dokumente'=>['pfad']] as $teil=>$intern) {
+            $akte[$teil] = array_map(static fn(array $zeile) => array_diff_key($zeile, array_flip($intern)), $akte[$teil]);
+        }
+        $akte['analysen'] = array_values(array_filter($akte['analysen'], static fn($a) => $a['status'] === 'freigegeben'));
         return [
+            'lektionen' => DB::all('SELECT p.* FROM lesson_progress p JOIN course_enrollments e
+                ON e.id=p.enrollment_id AND e.workspace_id=p.workspace_id WHERE e.workspace_id=:w AND e.customer_id=:k',
+                $p + ['w'=>Tenant::id()]),
+            'reisen' => Tenant::all('trip_signups', 'customer_id=:k', $p, 'id', 0, 0,
+                'trip_id,name,email,telefon,hcp,zimmer,preis_cent,personen,anzahlung_cent,rest_faellig,status,erstellt'),
+            'anfragen' => Tenant::all('leads', 'customer_id=:k', $p, 'id', 0, 0, 'quelle,interesse,nachricht,stufe,erstellt'),
+            'einwilligungen' => Tenant::all('consents', 'customer_id=:k', $p, 'id', 0, 0,
+                'typ,anmeldung_id,erteilt,text,quelle,erstellt'),
             'stammdaten' => $kunde,
             'trainingsaufgaben' => Tenant::all('training_tasks', 'customer_id = :k', $p),
             'trainingsergebnisse' => Tenant::all('training_attempts', 'customer_id = :k', $p),
@@ -409,6 +453,6 @@ final class Customers
             'kursentwuerfe' => Tenant::all('event_entwuerfe', 'customer_id = :k', $p),
             'kursnachweise' => Tenant::all('event_nachweise', 'customer_id = :k', $p),
             'kurskorrekturen' => Tenant::all('event_korrekturen', 'customer_id = :k', $p),
-        ] + self::akte($kundeId);
+        ] + $akte;
     }
 }

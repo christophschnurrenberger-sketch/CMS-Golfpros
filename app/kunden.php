@@ -84,7 +84,7 @@ $bedingung = implode(' AND ', $wo);
 $sortierungen = [
     'name' => 'nachname, vorname', 'neu' => 'id DESC',
     'aktiv' => 'letzte_aktivitaet DESC', 'score' => 'health_score DESC',
-    'hcp' => 'CAST(NULLIF(hcp, "") AS REAL), nachname',
+    'hcp' => 'CAST(REPLACE(REPLACE(NULLIF(NULLIF(hcp, ""), "PR"), "+", "-"), ",", ".") AS DECIMAL(6,2)), nachname',
 ];
 $sort = $sortierungen[$sortierung] ?? $sortierungen['name'];
 
@@ -129,6 +129,10 @@ $aktionen = '<a class="btn" href="' . App::url('/app/kunden.php?aktion=export'
           . (Auth::darf('customers.write')
              ? '<a class="btn btn--primaer" href="' . App::url('/app/kunde.php?id=neu') . '">'
                . Icon::svg('user-plus', 15) . ' Neuer Kunde</a>' : '');
+
+if (Auth::darf('customers.write') && Auth::darf('customers.view')) {
+    $aktionen .= '<a class="btn" href="' . App::url('/app/handicap.php') . '">HCP-Import</a>';
+}
 
 /* CSV-Export */
 if (App::get('aktion') === 'export' && Auth::darf('customers.view')) {

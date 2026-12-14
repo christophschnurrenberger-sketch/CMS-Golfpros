@@ -134,13 +134,19 @@ final class Util
      */
     public static function hcpNormal(?string $eingabe): string
     {
-        return trim((string) $eingabe) === '' ? '' : number_format(self::zahlAus($eingabe), 1, '.', '');
+        $wert = strtoupper(trim((string) $eingabe));
+        if ($wert === 'PR') return 'PR';
+        if (!preg_match('/^([+]?)(-?\d{1,2}(?:[.,]\d+)?)$/D', $wert, $treffer) || str_starts_with($wert, '+-')) {
+            return '';
+        }
+        return $treffer[1] . number_format((float) str_replace(',', '.', $treffer[2]), 1, '.', '');
     }
 
     /** Dasselbe Handicap für die Anzeige: „13.6" → „13,6". */
     public static function hcp(?string $wert): string
     {
-        return trim((string) $wert) === '' ? '–' : str_replace('.', ',', number_format(self::zahlAus($wert), 1, '.', ''));
+        $normal = self::hcpNormal($wert);
+        return $normal === '' ? '–' : str_replace('.', ',', $normal);
     }
 
     /**

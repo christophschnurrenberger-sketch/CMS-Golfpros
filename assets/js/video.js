@@ -13,6 +13,14 @@
   if (!leinwand) return;
 
   const video   = document.getElementById('analyse-video');
+  if (video) {
+    const fehler = () => { document.getElementById('wiedergabefehler').hidden = false; };
+    video.addEventListener('error', fehler);
+    if (video.error) fehler();
+    document.getElementById('marker-setzen')?.addEventListener('click', () => {
+      document.getElementById('marker').value = video.currentTime.toFixed(3);
+    });
+  }
   const ctx     = leinwand.getContext('2d');
   const feld    = document.getElementById('zeichnungen-feld');
 

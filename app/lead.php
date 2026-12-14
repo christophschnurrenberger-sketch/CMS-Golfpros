@@ -27,6 +27,10 @@ if (App::istPost()) {
             'wert_cent' => Util::centAus(App::post('wert')), 'notiz' => App::post('notiz'),
             'user_id' => App::postInt('user_id'),
         ];
+        if ($daten['stufe'] === 'kunde' && empty($lead['customer_id'])) {
+            $daten['stufe'] = $lead['stufe'] ?? 'neu';
+            App::melden('Bitte die Zuordnung über „Zu Kunde machen“ bestätigen.', 'info');
+        }
         $neueId = Leads::speichern($daten, $id);
         App::melden($id > 0 ? 'Anfrage gespeichert.' : 'Anfrage erfasst.');
         App::weiter('/app/lead.php?id=' . $neueId);
@@ -44,7 +48,13 @@ if (App::istPost()) {
     }
 
     if ($aktion === 'zu_kunde' && $id > 0) {
-        $kundeId = Leads::zuKunde($id);
+        Auth::fordern('customers.write');
+        try {
+            $kundeId = Leads::zuKunde($id, App::postInt('bestehend'));
+        } catch (DomainException $fehler) {
+            App::melden($fehler->getMessage(), 'fehler');
+            App::weiter('/app/lead.php?id=' . $id);
+        }
         App::melden('Aus der Anfrage ist ein Kunde geworden.');
         App::weiter('/app/kunde.php?id=' . $kundeId);
     }
@@ -74,7 +84,7 @@ if ($istNeu) {
 $verlauf = $id > 0 ? Tenant::all('communications', 'lead_id = :l', ['l' => $id], 'id DESC') : [];
 
 $aktionen = '';
-if (!$istNeu && Auth::darf('leads.write')) {
+if (!$istNeu && Auth::darf('leads.write') && Auth::darf('customers.write')) {
     if ((int) $lead['customer_id'] === 0) {
         $aktionen .= '<button class="btn btn--primaer" data-modal-auf="modal-kunde">'
                    . Icon::svg('user-plus', 15) . ' Zu Kunde machen</button>';
@@ -269,13 +279,22 @@ require __DIR__ . '/partials/kopf.php';
     <input type="hidden" name="aktion" value="zu_kunde">
     <div class="modal__kopf"><h2>Zu Kunde machen</h2></div>
     <div class="modal__koerper">
-      <p>Aus <strong><?= Util::h((string) $lead['name']) ?></strong> wird ein Kunde mit eigener Akte.
-        Die Anfrage bleibt als Herkunftsnachweis bestehen – so bleibt am Jahresende nachvollziehbar,
-        welcher Kanal tatsächlich Kunden gebracht hat.</p>
+      <p>Wähle die Akte für <?= Util::h($lead['name']) ?>. Eine gemeinsame Familienadresse allein belegt keine Identität.</p>
+      <?php if (Auth::darf('customers.write')): ?>
+        <label class="feld__label" for="bestehend">Kundenakte</label>
+        <select id="bestehend" name="bestehend" required>
+          <option value="">Bitte auswählen</option>
+          <option value="0">Eigene neue Akte erstellen</option>
+          <?php foreach (Leads::treffer($lead) as $k): ?>
+            <option value="<?= (int) $k['id'] ?>"><?= Util::h(Customers::name($k)) ?> · Nr. <?= (int) $k['id'] ?></option>
+          <?php endforeach; ?>
+        </select>
+        <small>Bestehende Stammdaten, Sperren, Portalzugänge und Einwilligungen bleiben unverändert.</small>
+      <?php endif; ?>
     </div>
     <div class="modal__fuss"><div class="fueller"></div>
       <button type="button" class="btn" data-modal-zu>Abbrechen</button>
-      <button type="submit" class="btn btn--primaer">Kunde anlegen</button></div>
+      <button type="submit" class="btn btn--primaer">Zuordnung bestätigen</button></div>
   </form>
 </dialog>
 <?php endif; ?>

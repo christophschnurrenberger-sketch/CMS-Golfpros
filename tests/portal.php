@@ -34,6 +34,31 @@ try {
     $zielReg = Events::anmeldungen($ziel)[0] ?? [];
     pruefe((int) ($zielReg['quelle_id'] ?? 0) === $a && (int) $zielReg['customer_id'] === $kunden[0]
         && !str_contains($web->seite('/portal/'), 'Termin ansehen'), 'Buchung über bestehende Identität, kein weiteres Angebot');
+    $kursId = Courses::speichern(['titel'=>'Regelkunde','status'=>'veroeffentlicht','zertifikat'=>1]);
+    foreach (['Start am Abschlag','Auf dem Grün'] as $name) {
+        $lektionen[] = Tenant::insert('course_lessons',['course_id'=>$kursId,'art'=>'text','titel'=>$name,'inhalt'=>'Vorbereitung']);
+    }
+    Events::speichern(['theorie_id'=>$kursId], $ziel);
+    $vorher = Events::belegt($ziel);
+    $url = '/portal/?ansicht=training';
+    pruefe(str_contains($web->seite($url),'Start am Abschlag') && !str_contains($andere->seite($url),'Start am Abschlag'),
+        'TP-26 · Nur die eigene Präsenzanmeldung öffnet die Theorie');
+    $post = ['aktion'=>'theorie','kurs'=>$kursId,'lektion'=>$lektionen[0]];
+    $andere->seite($url, $post);
+    pruefe(!Tenant::count('course_enrollments'), 'Fremder Abschluss abgewiesen');
+    $web->seite($url, $post);
+    $neu = new PilotBrowser();
+    $neu->seite('/portal/?w=ost&t='.$tokens[0]);
+    pruefe(str_contains($neu->seite($url),'Auf dem Grün'), 'Wiedereinstieg bei der zweiten Lektion');
+    $post['lektion'] = $lektionen[1];
+    $neu->seite($url, $post);
+    $neu->seite($url, $post);
+    $e = Tenant::one('course_enrollments','customer_id=:k',['k'=>$kunden[0]]);
+    pruefe((int) $e['fortschritt'] === 100 && !$e['zertifikat_code'] && Tenant::count('lesson_progress') === 2
+        && Events::belegt($ziel) === $vorher && !Tenant::find('event_registrations',(int) $zielReg['id'])['eingecheckt'],
+        'TP-12 · Kein weiterer Sitzplatz, Check-in oder Zertifikat');
+    Tenant::update('event_registrations',(int) $zielReg['id'],['status'=>'abgesagt']);
+    pruefe(!str_contains($neu->seite($url),'Regelkunde'), 'Nach Absage endet der Zugang');
     pruefe(!is_file($ordner . '/fehler.log'), 'Serverlog ohne Warnungen');
 } finally {
     proc_terminate($server);

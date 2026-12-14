@@ -14,7 +14,4 @@ if (!$workspace) {
 Tenant::setzen((int) $workspace['id']);
 
 header('Content-Type: application/xml; charset=utf-8');
-$basis = (string) $workspace['domain'] !== ''
-    ? 'https://' . $workspace['domain']
-    : App::absolut('/site.php?w=' . rawurlencode((string) $workspace['slug']));
-echo SEO::sitemap(rtrim($basis, '/'));
+echo SEO::sitemap(SEO::basis());

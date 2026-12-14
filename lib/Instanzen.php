@@ -749,7 +749,8 @@ final class Instanzen
                 return [false, implode(' ', $fehler)];
             }
         }
-        if ($paket !== (string) $ws['plan']) {
+        $spaeter = $daten !== null && $daten['beginn'] > Util::jetzt();
+        if (!$spaeter && $paket !== (string) $ws['plan']) {
             Pakete::zuweisen($id, $paket, Betreiber::akteur(), $grund);
         }
         if ($daten !== null) {
@@ -765,11 +766,11 @@ final class Instanzen
             /* Aus der Testphase in einen Vertrag: Die Instanz ist dann aktiv.
                Umgekehrt nicht – eine laufende Instanz wird nicht nachträglich
                zur Testinstanz, nur weil jemand die Laufzeit so einträgt. */
-            if ((string) $ws['status'] === 'test' && $daten['laufzeit'] !== 'test') {
+            if (!$spaeter && (string) $ws['status'] === 'test' && $daten['laufzeit'] !== 'test') {
                 self::statusSetzen($id, 'aktiv', 'test', 'Vertrag eingetragen');
             }
         }
-        return [true, 'Paket und Vertragsdaten gespeichert.'];
+        return [true, $spaeter ? 'Wechsel vorgemerkt für ' . Util::datum($daten['beginn']) : 'Paket und Vertragsdaten gespeichert.'];
     }
 
     /* ------------------------------------------------------ Benutzer --- */

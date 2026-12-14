@@ -90,7 +90,8 @@ final class Support
             return 0;
         }
         $workspaceId = (int) ($s['workspace_id'] ?? 0);
-        unset($_SESSION[self::SITZUNG], $_SESSION['gp_user'], $_SESSION['gp_zeit']);
+        unset($_SESSION[self::SITZUNG], $_SESSION['gp_user'], $_SESSION['gp_zeit'],
+            $_SESSION['planvorschlag'], $_SESSION['hcp_import']);
         self::$geprueft = false;
 
         Betreiberlog::schreiben('SUPPORT_SESSION_ENDED', [

@@ -104,6 +104,8 @@ if (App::istPost()) {
                 'preis_cent' => Events::preis(App::post('preis')),
                 'ort_text' => App::post('ort_text'), 'location_id' => App::postInt('location_id', (int) $event['location_id']),
                 'trainer_id' => App::postInt('trainer_id', (int) $event['trainer_id']),
+                'theorie_id' => Tenant::modul('courses') && Auth::darf('courses.write')
+                    ? App::postInt('theorie_id', (int) $event['theorie_id']) : (int) $event['theorie_id'],
                 'kursrolle' => App::post('kursrolle', $event['kursrolle']),
                 'buchungsweg' => App::post('buchungsweg', $event['buchungsweg']),
                 'extern_url' => App::post('extern_url', $event['extern_url']),
@@ -237,6 +239,21 @@ require __DIR__ . '/partials/kopf.php';
       <div class="feld"><label class="feld__label" for="e-text">Beschreibung</label>
         <textarea class="eingabe" id="e-text" name="beschreibung" rows="5" data-waechst><?= Util::h((string) $event['beschreibung']) ?></textarea></div>
       <?php require __DIR__ . '/partials/folgeziele.php'; ?>
+      <?php if (Tenant::modul('courses') && Auth::darf('courses.write')): ?>
+        <div class="feld">
+          <label class="feld__label" for="theorie">Digitale Vorbereitung im Spielerportal</label>
+          <select id="theorie" name="theorie_id">
+            <option value="0">Keine Vorbereitung</option>
+            <?php foreach (Tenant::all('courses', '', [], 'titel') as $kurs):
+                $aktiv = (int) $event['theorie_id'] === (int) $kurs['id'];
+                $passend = Theorie::verfuegbar((int) $kurs['id']);
+                if (!$aktiv && !$passend) continue; ?>
+              <option value="<?= (int) $kurs['id'] ?>"<?= $aktiv ? ' selected' : '' ?>><?= Util::h($kurs['titel']) ?><?= $passend ? '' : ' (pausiert)' ?></option>
+            <?php endforeach; ?>
+          </select>
+          <small>Wähle einen veröffentlichten, kostenfreien Kurs mit Textlektionen oder Aufgaben. Nur angemeldete Spieler erhalten Zugang.</small>
+        </div>
+      <?php endif; ?>
       <div class="feld"><label class="feld__label" for="e-status">Status</label>
         <select id="e-status" name="status">
           <?php foreach (['geplant' => 'Geplant (nicht sichtbar)', 'veroeffentlicht' => 'Veröffentlicht',

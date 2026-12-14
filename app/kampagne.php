@@ -26,6 +26,11 @@ if (App::istPost()) {
     Auth::fordern('newsletter.write');
     $aktion = App::aktion();
 
+    if (in_array($aktion, ['speichern','baustein'], true) && $id > 0
+        && ($kampagne['versand_start'] || $kampagne['status'] !== 'entwurf')) {
+        App::melden('Der Versand wurde bereits freigegeben.', 'info');
+        App::weiter('/app/kampagne.php?id=' . $id);
+    }
     if ($aktion === 'speichern') {
         $bloecke = [];
         $typen = App::postListe('block_typ');
@@ -65,25 +70,25 @@ if (App::istPost()) {
 
     if ($aktion === 'test' && $id > 0) {
         $benutzer = Auth::benutzer();
-        Mail::senden((string) $benutzer['email'], '[Test] ' . $kampagne['betreff'],
+        $ok = Mail::senden((string) $benutzer['email'], '[Test] ' . $kampagne['betreff'],
             Campaigns::text($kampagne), ['html' => str_replace('{{abmelden}}', '#',
                 Campaigns::html($kampagne))]);
-        App::melden('Testmail an ' . $benutzer['email'] . ' geschickt.');
+        App::melden($ok ? 'Testmail an ' . $benutzer['email'] . ' übergeben.' : 'Testmail konnte nicht übergeben werden.', $ok ? 'erfolg' : 'fehler');
         App::weiter('/app/kampagne.php?id=' . $id);
     }
 
     if ($aktion === 'versenden' && $id > 0) {
         $ergebnis = Campaigns::versenden($id, 25);
-        App::melden($ergebnis['offen'] > 0
-            ? $ergebnis['gesendet'] . ' Mails versendet, ' . $ergebnis['offen']
-              . ' offen. Auf „Weiter versenden“ klicken.'
-            : $ergebnis['gesendet'] . ' Mails versendet. Der Newsletter ist raus.',
-            $ergebnis['offen'] > 0 ? 'info' : 'erfolg');
+        App::melden($ergebnis['gesendet'] . ' an den Maildienst übergeben, ' . $ergebnis['offen']
+            . ' offen, ' . $ergebnis['pruefen'] . ' ungeklärt.', 'info');
         App::weiter('/app/kampagne.php?id=' . $id);
     }
 
     if ($aktion === 'loeschen' && $id > 0) {
-        Tenant::delete('campaigns', $id);
+        if (!Tenant::deleteWhere('campaigns', "id=:i AND versand_start IS NULL AND status='entwurf'", ['i'=>$id])) {
+            App::melden('Nur unversendete Entwürfe können gelöscht werden.', 'info');
+            App::weiter('/app/kampagne.php?id=' . $id);
+        }
         App::melden('Newsletter gelöscht.');
         App::weiter('/app/newsletter.php');
     }
@@ -117,7 +122,9 @@ if (App::get('hinzu') !== '' && Auth::darf('newsletter.write')) {
 }
 
 $bloecke = Util::ausJson((string) $kampagne['bloecke'], []);
-$empfaengerZahl = count(Campaigns::empfaenger($id));
+$vorschau = Campaigns::vorschau($id);
+$empfaengerZahl = count($vorschau['empfaenger']);
+$gestartet = ($kampagne['versand_start'] ?? null) || $kampagne['status'] !== 'entwurf';
 $q = Campaigns::quoten($kampagne);
 $versendet = (string) $kampagne['status'] === 'versendet';
 
@@ -125,17 +132,18 @@ $titel = (string) $kampagne['name'];
 $unter = $versendet
     ? 'Versendet am ' . Util::datum((string) $kampagne['versendet']) . ' an '
       . (int) $kampagne['empfaenger'] . ' Empfänger'
-    : $empfaengerZahl . ' Empfänger würden diesen Newsletter bekommen';
+    : ($gestartet ? ($kampagne['status'] === 'pruefen' ? 'Übergabe prüfen · kein automatischer Neuversand' : 'Versand läuft')
+        : $vorschau['treffer'] . ' Treffer · ' . $vorschau['ausgeschlossen'] . ' ausgeschlossen · ' . $empfaengerZahl . ' erreichbar');
 $brotkrumen = [['Newsletter', '/app/newsletter.php'], [(string) $kampagne['name'], null]];
 
 $aktionen = '';
-if (!$versendet && Auth::darf('newsletter.write')) {
+if (!$gestartet && Auth::darf('newsletter.write')) {
     $aktionen .= '<form method="post" style="display:inline">' . Auth::csrfFeld()
                . '<input type="hidden" name="aktion" value="test">'
                . '<button class="btn" type="submit">' . Icon::svg('send', 15) . ' Testmail</button></form>'
                . '<button class="btn btn--primaer" data-modal-auf="modal-versenden">'
                . Icon::svg('send', 15) . ' Versenden</button>';
-} elseif ((int) $kampagne['empfaenger'] > 0 && (string) $kampagne['status'] === 'geplant') {
+} elseif (Auth::darf('newsletter.write') && (string) $kampagne['status'] === 'geplant') {
     $aktionen .= '<form method="post" style="display:inline">' . Auth::csrfFeld()
                . '<input type="hidden" name="aktion" value="versenden">'
                . '<button class="btn btn--primaer" type="submit">' . Icon::svg('send', 15)
@@ -156,6 +164,7 @@ require __DIR__ . '/partials/kopf.php';
   </div>
 <?php endif; ?>
 
+<?php if (!$gestartet): ?>
 <form method="post" class="raster raster--haupt-neben">
   <?= Auth::csrfFeld() ?>
   <input type="hidden" name="aktion" value="speichern">
@@ -303,7 +312,7 @@ require __DIR__ . '/partials/kopf.php';
           <label class="feld__label" for="geplant">Planen für</label>
           <input class="eingabe" id="geplant" type="date" name="geplant"
                  value="<?= Util::attr($kampagne['geplant'] ? date('Y-m-d', strtotime((string) $kampagne['geplant'])) : '') ?>">
-          <div class="feld__hinweis">Ohne Cronjob startet der Versand beim nächsten Aufruf des Dashboards.</div>
+          <div class="feld__hinweis">Der Versand beginnt erst mit deiner Bestätigung. Der Cronjob kann freigegebene Sendungen fortsetzen.</div>
         </div>
         <div class="feld">
           <label class="feld__label" for="name">Interner Name</label>
@@ -313,6 +322,18 @@ require __DIR__ . '/partials/kopf.php';
     </div>
   </div>
 </form>
+<?php else: ?>
+<div class="karte mb-4"><div class="karte__koerper">
+  <h2>Versandstand</h2>
+  <?php foreach (['offen'=>'Offen','in_arbeit'=>'Übergabe begonnen','gesendet'=>'Übergeben',
+            'ausgeschlossen'=>'Ausgeschlossen','unklar'=>'Übergabe prüfen'] as $stand=>$bezeichnung): ?>
+    <span class="pille"><?= $bezeichnung ?> · <?= Tenant::count('campaign_deliveries','campaign_id=:i AND status=:s',['i'=>$id,'s'=>$stand]) ?></span>
+  <?php endforeach; ?>
+  <?php if ($kampagne['status'] === 'pruefen'): ?>
+    <p>Bitte die Übergaben im Maildienst abgleichen. Bereits begonnene Versuche werden nicht automatisch wiederholt.</p>
+  <?php endif; ?>
+</div></div>
+<?php endif; ?>
 
 <div class="karte mt-5">
   <div class="karte__kopf"><h3>Vorschau</h3>
@@ -327,7 +348,7 @@ require __DIR__ . '/partials/kopf.php';
   </div>
 </div>
 
-<?php if (!$versendet && Auth::darf('newsletter.write')): ?>
+<?php if (!$gestartet && Auth::darf('newsletter.write')): ?>
 <dialog class="modal modal--schmal" id="modal-versenden">
   <form method="post">
     <?= Auth::csrfFeld() ?>
@@ -351,7 +372,7 @@ require __DIR__ . '/partials/kopf.php';
 </dialog>
 <?php endif; ?>
 
-<?php if (Auth::darf('newsletter.write') && !$versendet): ?>
+<?php if (Auth::darf('newsletter.write') && !$gestartet): ?>
 <form method="post" class="mt-4" data-bestaetigen="Diesen Newsletter löschen?">
   <?= Auth::csrfFeld() ?>
   <input type="hidden" name="aktion" value="loeschen">

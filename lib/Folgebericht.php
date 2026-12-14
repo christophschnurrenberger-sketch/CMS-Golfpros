@@ -63,7 +63,7 @@ final class Folgebericht
         if (!$ids) return [];
         $in = '(' . implode(',', $ids) . ')';
         $auftraege = array_column(Tenant::all('orders', "id IN $in", spalten:
-            'id, customer_id, waehrung, status, summe_cent, bezahlt_am'), null, 'id');
+            'id, customer_id, waehrung, status, summe_cent, erstattet_cent, bezahlt_am'), null, 'id');
         foreach (Tenant::all('order_items', "order_id IN $in") as $i) {
             $auftraege[$i['order_id']]['positionen'][] = $i;
         }
@@ -90,6 +90,9 @@ final class Folgebericht
         $unklar = ['status' => 'unklar'];
         if (($auftrag['customer_id'] ?? 0) != $a['customer_id'] || !empty($auftrag['konflikt'])) return $unklar;
         if (in_array($auftrag['status'], ['erstattet','storniert'], true)) return ['status' => $auftrag['status']];
+        if ($auftrag['erstattet_cent'] > 0) {
+            return $auftrag['erstattet_cent'] == $auftrag['summe_cent'] ? ['status'=>'erstattet'] : $unklar;
+        }
         $positionen = $auftrag['positionen'] ?? [];
         $zahlungen = $auftrag['zahlungen'] ?? [];
         if (count($positionen) !== 1 || $positionen[0]['event_id'] != $a['event_id']

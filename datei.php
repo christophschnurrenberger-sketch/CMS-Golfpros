@@ -30,6 +30,7 @@ function nichtDa(): never
 }
 
 $art = App::get('art');
+$vorschau = $art === 'video' && App::get('vorschau') === '1';
 $id  = App::getInt('id');
 if ($id <= 0 || !in_array($art, ['video', 'dokument'], true)) {
     nichtDa();
@@ -65,7 +66,7 @@ if ($kunde !== null) {
 
 /* ------------------------------------------------------------ Datei --- */
 
-$relativ = (string) ($art === 'video' ? $satz['datei'] : $satz['pfad']);
+$relativ = (string) ($art === 'video' ? $satz[$vorschau ? 'vorschau' : 'datei'] : $satz['pfad']);
 if ($relativ === '') {
     nichtDa();
 }
@@ -96,6 +97,7 @@ $typen = [
 ];
 $endung = strtolower((string) pathinfo($voll, PATHINFO_EXTENSION));
 $typ    = $typen[$endung] ?? 'application/octet-stream';
+if ($vorschau && !str_starts_with($typ,'image/')) nichtDa();
 
 $name = (string) ($satz['titel'] ?? 'datei');
 $name = Util::slug($name, 60) . '.' . ($endung !== '' ? $endung : 'bin');

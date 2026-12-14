@@ -138,7 +138,8 @@ final class Besucher
     /** Eine Handlung des Baukastens. */
     public function bauen(int $seite, string $aktion, array $daten = []): self
     {
-        return $this->holen('/app/bauen.php', ['_csrf' => $this->csrf, 'seite' => $seite, 'aktion' => $aktion] + $daten);
+        return $this->holen('/app/bauen.php', ['_csrf' => $this->csrf, 'seite' => $seite, 'aktion' => $aktion,
+            'version'=>DB::int('SELECT bau_version FROM pages WHERE id=:i',['i'=>$seite])] + $daten);
     }
 }
 
@@ -250,9 +251,9 @@ try {
     $anna->holen('/app/seite.php?id=' . $seiteA);
     preg_match('/name="_csrf" value="([^"]+)"/', $anna->inhalt, $m);
     $vorher = $folge($seiteA);
-    $anna->holen('/app/seite.php?id=' . $seiteA, ['_csrf' => $m[1] ?? '', 'aktion' => 'block_hinzu', 'typ' => 'boese', 'nach' => '']);
+    $anna->holen('/app/seite.php?id=' . $seiteA, ['_csrf' => $m[1] ?? '', 'version'=>DB::int('SELECT bau_version FROM pages WHERE id=:i',['i'=>$seiteA]), 'aktion' => 'block_hinzu', 'typ' => 'boese', 'nach' => '']);
     pruefe($folge($seiteA) === $vorher, 'unbekannter Typ auch über das Formular: nichts eingesetzt');
-    $anna->holen('/app/seite.php?id=' . $seiteA, ['_csrf' => $m[1] ?? '', 'aktion' => 'block_schieben', 'block_id' => $vorher[1], 'richtung' => 'hoch']);
+    $anna->holen('/app/seite.php?id=' . $seiteA, ['_csrf' => $m[1] ?? '', 'version'=>DB::int('SELECT bau_version FROM pages WHERE id=:i',['i'=>$seiteA]), 'aktion' => 'block_schieben', 'block_id' => $vorher[1], 'richtung' => 'hoch']);
     $f = $folge($seiteA);
     pruefe($f[0] === $vorher[1] && $f[1] === $vorher[0], 'nach oben schieben');
 

@@ -84,6 +84,7 @@ final class Leads
         if (!$lead) {
             return false;
         }
+        if ($stufe === 'kunde' && !$lead['customer_id']) return false;
         $satz = ['stufe' => $stufe];
         if (in_array($stufe, ['kunde', 'verloren'], true)) {
             $satz['geschlossen'] = Util::jetzt();
@@ -93,15 +94,34 @@ final class Leads
         }
         Tenant::update('leads', $id, $satz);
 
-        if ($stufe === 'kunde' && (int) $lead['customer_id'] === 0) {
-            self::zuKunde($id);
-        }
         Audit::schreiben('geaendert', 'lead', $id, 'Stufe: ' . self::stufeName($stufe));
         return true;
     }
 
     /** Macht aus einem Lead einen Kunden. Der Lead bleibt als Herkunft stehen. */
-    public static function zuKunde(int $id): int
+    public static function zuKunde(int $id, int $bestehend = 0): int
+    {
+        return DB::mitSperrversuch(static function () use ($id, $bestehend) {
+            DB::query('UPDATE leads SET stufe=stufe WHERE workspace_id=:w AND id=:i', ['w'=>Tenant::id(),'i'=>$id]);
+            return self::uebernehmen($id, $bestehend);
+        });
+    }
+
+    public static function treffer(array $lead): array
+    {
+        $email = trim((string) $lead['email']);
+        $name = mb_strtolower(trim((string) $lead['name']));
+        $liste = [];
+        foreach (Tenant::all('customers', '', [], 'nachname,vorname', 0, 0, 'id,vorname,nachname,email') as $k) {
+            if (($email !== '' && strcasecmp($email, (string) $k['email']) === 0)
+                || ($name !== '' && $name === mb_strtolower(trim($k['vorname'].' '.$k['nachname'])))) {
+                $liste[(int) $k['id']] = $k;
+            }
+        }
+        return $liste;
+    }
+
+    private static function uebernehmen(int $id, int $bestehend): int
     {
         $lead = Tenant::find('leads', $id);
         if (!$lead) {
@@ -109,6 +129,12 @@ final class Leads
         }
         if ((int) $lead['customer_id'] > 0) {
             return (int) $lead['customer_id'];
+        }
+        if ($bestehend !== 0) {
+            if (!isset(self::treffer($lead)[$bestehend])) throw new DomainException('Bitte die Zuordnung erneut prüfen.');
+            Tenant::update('leads', $id, ['customer_id'=>$bestehend,'stufe'=>'kunde','geschlossen'=>Util::jetzt()]);
+            Audit::schreiben('zugeordnet', 'lead', $id, 'Bestehende Kundenakte ' . $bestehend);
+            return $bestehend;
         }
         $teile = preg_split('/\s+/', trim((string) $lead['name'])) ?: [''];
         $nachname = count($teile) > 1 ? array_pop($teile) : '';
@@ -120,7 +146,7 @@ final class Leads
             'email'    => (string) $lead['email'],
             'telefon'  => (string) $lead['telefon'],
             'quelle'   => (string) $lead['quelle'],
-            'notiz'    => trim(((string) $lead['interesse']) . "\n" . ((string) $lead['notiz'])),
+            'notiz'    => trim((string) $lead['interesse']),
             'trainer_id' => (int) $lead['user_id'],
         ]);
         Tenant::update('leads', $id, ['customer_id' => $kundeId, 'stufe' => 'kunde', 'geschlossen' => Util::jetzt()]);

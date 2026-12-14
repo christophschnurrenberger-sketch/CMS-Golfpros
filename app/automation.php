@@ -148,7 +148,7 @@ require __DIR__ . '/partials/kopf.php';
               <td><?= (int) $l['customer_id'] > 0
                     ? Util::h(Customers::nameVonId((int) $l['customer_id'])) : '<span class="gedimmt-2">—</span>' ?></td>
               <td><?= (int) $l['schritt'] ?> / <?= count($schritte) ?></td>
-              <td><?= pille((string) $l['status'],
+              <td><?= pille(['pruefen'=>'Übergabe prüfen','in_arbeit'=>'In Bearbeitung'][$l['status']] ?? (string) $l['status'],
                     (string) $l['status'] === 'abgeschlossen' ? 'erfolg'
                     : ((string) $l['status'] === 'laufend' ? 'info' : '')) ?></td>
               <td class="gedimmt"><?= $l['naechster_lauf']

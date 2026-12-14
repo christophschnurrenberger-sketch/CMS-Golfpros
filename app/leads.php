@@ -18,7 +18,7 @@ if (App::istPost() && App::get('json') === '1') {
         App::json(['ok' => false, 'fehler' => 'Keine Berechtigung.'], 403);
     }
     $ok = Leads::stufeSetzen(App::postInt('id'), App::post('ziel'));
-    App::json(['ok' => $ok, 'meldung' => $ok ? 'Stufe geändert.' : 'Stufe unbekannt.']);
+    App::json(['ok' => $ok, 'meldung' => $ok ? 'Stufe geändert.' : 'Bitte die Anfrage öffnen und die Kundenakte auswählen.']);
 }
 
 if (App::istPost()) {

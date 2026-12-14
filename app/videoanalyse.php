@@ -44,6 +44,8 @@ if (App::istPost()) {
             'zeichnungen' => App::postRoh('zeichnungen'),
             'pro_analyse' => App::postRoh('pro_analyse'),
             'empfehlungen' => App::post('empfehlungen'),
+            'marker_ms' => (int) round(Util::zahlAus(App::post('marker')) * 1000),
+            'uebung_id' => App::postInt('uebung_id'),
             'ai_bestaetigt' => App::postBool('ai_bestaetigt') ? 1 : 0,
             'privat' => App::postRoh('privat'),
         ];
@@ -109,6 +111,7 @@ require __DIR__ . '/partials/kopf.php';
       <?php if ((string) $video['datei'] !== '' && is_file(GP_ROOT . '/' . $video['datei'])): ?>
         <video id="analyse-video" src="<?= Util::attr(App::url('/datei.php?art=video&id=' . (int) $video['id'])) ?>"
                playsinline preload="auto"></video>
+        <p id="wiedergabefehler" role="alert" hidden>Das Video lässt sich hier nicht abspielen. Die Notizen bleiben erhalten. Bitte prüfe Format und Datei.</p>
       <?php else: ?>
         <div class="video-buehne__platzhalter">
           <?= Icon::svg('video', 34) ?>
@@ -191,6 +194,22 @@ require __DIR__ . '/partials/kopf.php';
             placeholder="Was fällt auf? Was ist die Ursache, was die Folge? Welche eine Sache soll der Kunde als Nächstes verändern?"><?= Util::h((string) ($analyse['pro_analyse'] ?? '')) ?></textarea>
           <div class="feld__hinweis">Dieser Text geht an den Kunden. Eine Sache konkret ist mehr wert als fünf allgemeine.</div>
         </div>
+        <div class="feld">
+          <label class="feld__label" for="marker">Start der Wiedergabe in Sekunden</label>
+          <input type="number" step="0.001" min="0" max="86400" class="eingabe" id="marker" name="marker"
+            value="<?= (int) ($analyse['marker_ms'] ?? 0) / 1000 ?>">
+          <?php if ($video['datei']): ?><button type="button" class="btn" id="marker-setzen">Aktuelle Position übernehmen</button><?php endif; ?>
+        </div>
+        <?php if (Tenant::modul('training')): ?>
+          <div class="feld">
+            <label class="feld__label" for="uebung_id">Übung mit Anleitung freigeben</label>
+            <select id="uebung_id" name="uebung_id"><option value="0">Keine Übung</option>
+              <?php foreach (Training::uebungen() as $u): ?>
+                <option value="<?= (int) $u['id'] ?>"<?= (int) ($analyse['uebung_id'] ?? 0) === (int) $u['id'] ? ' selected' : '' ?>><?= Util::h($u['titel']) ?></option>
+              <?php endforeach; ?>
+            </select>
+          </div>
+        <?php endif; ?>
         <div class="feld">
           <label class="feld__label" for="empfehlungen">Übungen zum Mitnehmen</label>
           <input class="eingabe" id="empfehlungen" name="empfehlungen"

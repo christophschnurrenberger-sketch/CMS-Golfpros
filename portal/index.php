@@ -152,6 +152,15 @@ if (App::istPost()) {
         App::weiter('/portal/?ansicht=training#uebung-' . App::postInt('aufgabe'));
     }
 
+    if ($aktion === 'theorie') {
+        try {
+            Theorie::abschliessen((int) $kunde['id'], App::postInt('kurs'), App::postInt('lektion'));
+            App::melden('Lernfortschritt gespeichert.');
+        } catch (DomainException $e) {
+            App::melden($e->getMessage(), 'fehler');
+        }
+        App::weiter('/portal/?ansicht=training#theorie');
+    }
     if ($aktion === 'kurswunsch') {
         try {
             $ja = App::postBool('wunsch');
@@ -384,8 +393,9 @@ $trainingAn = Tenant::modul('training');
 $aufgaben = $trainingAn ? Tenant::all('training_tasks', 'customer_id=:k AND freigabe_utc IS NOT NULL',
     ['k' => $kundeId], 'freigabe_utc DESC, id DESC') : [];
 if (!$trainingAn) $akte['plaene'] = [];
-if (!Tenant::modul('courses')) $akte['kurse'] = [];
-$akte['analysen'] = Tenant::modul('video') ? DB::all("SELECT a.titel,a.video_id,a.erstellt,a.pro_analyse,a.empfehlungen
+$akte['kurse'] = Tenant::modul('courses')
+    ? array_filter($akte['kurse'], static fn($kurs) => !$kurs['praesenz']) : [];
+$akte['analysen'] = Tenant::modul('video') ? DB::all("SELECT a.titel,a.video_id,a.erstellt,a.pro_analyse,a.empfehlungen,a.uebung_text,a.marker_ms
     FROM video_analyses a JOIN videos v ON a.video_id=v.id AND a.workspace_id=v.workspace_id AND a.customer_id=v.customer_id
     WHERE a.workspace_id=:w AND a.customer_id=:k AND a.status='freigegeben' AND a.freigegeben IS NOT NULL
     ORDER BY a.id DESC", ['w'=>Tenant::id(),'k'=>$kundeId]) : [];
@@ -823,7 +833,30 @@ elseif ($ansicht === 'termine'):
 elseif ($ansicht === 'training'):
 ?>
   <?php require __DIR__ . '/partials/uebungen.php'; ?>
-  <?php if (!$aufgaben && !$akte['plaene'] && !$akte['analysen'] && !$akte['kurse']): ?>
+  <?php $vorbereitung = Theorie::fuer((int) $kunde['id']); ?>
+  <?php if ($vorbereitung): ?>
+    <h2 class="mb-3" id="theorie">Digitale Vorbereitung</h2>
+    <?php foreach ($vorbereitung as $kursId=>$info): $lektion = $info['naechste']; ?>
+      <section class="karte mb-3"><div class="karte__koerper">
+        <p class="klein"><?= Util::h($info['angebot']) ?> · <?= Util::h($info['kurs']) ?> · <?= $info['fertig'] ?> von <?= $info['gesamt'] ?></p>
+        <?php if ($lektion): ?>
+          <h3><?= Util::h($lektion['titel']) ?></h3>
+          <p><?= nl2br(Util::h($lektion['inhalt'])) ?></p>
+          <form method="post">
+            <?= Auth::csrfFeld() ?>
+            <input type="hidden" name="aktion" value="theorie">
+            <input type="hidden" name="kurs" value="<?= $kursId ?>">
+            <input type="hidden" name="lektion" value="<?= (int) $lektion['id'] ?>">
+            <button type="submit" class="btn btn--primaer">Lektion abschließen</button>
+          </form>
+        <?php else: ?>
+          <strong>Vorbereitung abgeschlossen</strong>
+          <p>Über die Platzreife entscheidet deine Golfschule separat.</p>
+        <?php endif; ?>
+      </div></section>
+    <?php endforeach; ?>
+  <?php endif; ?>
+  <?php if (!$vorbereitung && !$aufgaben && !$akte['plaene'] && !$akte['analysen'] && !$akte['kurse']): ?>
     <div class="karte"><div class="karte__koerper mitte">
       <div class="leerzustand__symbol" style="margin:0 auto 12px"><?= Icon::svg('training', 24) ?></div>
       <h3 class="mb-2">Noch kein Trainingsplan</h3>
@@ -883,7 +916,11 @@ elseif ($ansicht === 'training'):
         <?php if ($video !== null && (string) $video['datei'] !== ''): ?>
           <video class="mb-3" controls playsinline preload="metadata"
                  style="width:100%;border-radius:var(--radius-m);background:#000"
-                 src="<?= Util::attr(App::url('/datei.php?art=video&id=' . (int) $video['id'])) ?>"></video>
+                 <?php if ($video['vorschau']): ?>poster="<?= Util::attr(App::url('/datei.php?art=video&vorschau=1&id=' . (int) $video['id'])) ?>"<?php endif; ?>
+                 src="<?= Util::attr(App::url('/datei.php?art=video&id=' . (int) $video['id']) . ($a['marker_ms'] ? '#t=' . ($a['marker_ms']/1000) : '')) ?>"></video>
+        <?php endif; ?>
+        <?php if ($trainingAn && $a['uebung_text']): ?>
+          <h3>Deine Übung</h3><p class="klein"><?= nl2br(Util::h($a['uebung_text'])) ?></p>
         <?php endif; ?>
         <?php if ((string) $a['pro_analyse'] !== ''): ?>
           <div class="halbfett klein mb-2">Einschätzung deines Trainers</div>
